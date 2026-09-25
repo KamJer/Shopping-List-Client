@@ -7,12 +7,14 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.viewmodel.ViewModelInitializer;
 
+import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 
 import lombok.extern.java.Log;
 import pl.kamjer.shoppinglist.R;
+import pl.kamjer.shoppinglist.di.AppContainer;
 import pl.kamjer.shoppinglist.model.dto.TokenDto;
 import pl.kamjer.shoppinglist.model.user.User;
 import pl.kamjer.shoppinglist.repository.SharedRepository;
@@ -23,6 +25,7 @@ import pl.kamjer.shoppinglist.util.loadManager.ServerMessageCoordinator;
 import pl.kamjer.shoppinglist.websocketconnect.funcIntarface.OnFailureAction;
 import pl.kamjer.shoppinglist.websocketconnect.funcIntarface.OnMessageAction;
 import retrofit2.Callback;
+import retrofit2.Response;
 
 @Log
 public class InitializerViewModel extends CustomViewModel {
@@ -70,21 +73,19 @@ public class InitializerViewModel extends CustomViewModel {
         // Set up global exception handler for uncaught exceptions
         Thread.setDefaultUncaughtExceptionHandler(new ShoppingListExceptionHandler(
                 appContext,
-                ShoppingServiceRepository.getShoppingServiceRepository()));
+                AppContainer.getInstance().getShoppingServiceRepository()));
 
         // Set initialization progress label to connection initialization
         setInitializerLabelLiveDataValue(appContext.getString(R.string.initializing_connection_to_server_label));
-        shoppingServiceRepository.initialize(appContext);
 
         // Set initialization progress label to inner files initialization
         setInitializerLabelLiveDataValue(appContext.getString(R.string.initializing_inner_files_label));
-        sharedRepository.initialize(appContext);
 
         // Set initialization progress label to database initialization
         setInitializerLabelLiveDataValue(appContext.getString(R.string.initializing_database_label));
-        shoppingRepository.initialize(
-                appContext,
-                ShoppingServiceRepository.getShoppingServiceRepository());
+
+//        single composition root wires every repository in dependency order (fix_plan 2.3 Krok 2)
+        AppContainer.getInstance().initialize(appContext);
 
         return shoppingRepository.isKeyWasReset();
     }
@@ -155,8 +156,28 @@ public class InitializerViewModel extends CustomViewModel {
         shoppingServiceRepository.loginUser(user, callback);
     }
 
+    /**
+     * Refreshes the tokens through the repository's single-flight refresh and translates the
+     * outcome back into the {@link Callback} contract expected by the initializer.
+     */
     public void refreshUser(Callback<TokenDto> callback) {
-        shoppingServiceRepository.refreshUser(callback);
+        long epoch = shoppingServiceRepository.captureEpoch();
+        shoppingServiceRepository.refreshTokens().whenComplete((outcome, ignored) -> {
+//            a session change while the refresh was in flight invalidates the result (epoch guard,
+//            see fix_plan 1.6) - the outcome belongs to a session that is already gone
+            if (shoppingServiceRepository.captureEpoch() != epoch) {
+                return;
+            }
+            if (outcome.token != null) {
+                callback.onResponse(null, Response.success(outcome.token));
+            } else if (outcome.rejected) {
+                callback.onResponse(null, Response.error(outcome.code, null));
+            } else if (outcome.error != null) {
+                callback.onFailure(null, outcome.error);
+            } else {
+                callback.onFailure(null, new IOException("Token refresh failed, http code " + outcome.code));
+            }
+        });
     }
 
     /**

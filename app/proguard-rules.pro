@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Gson/Retrofit serialize models and DTOs via reflection at runtime.
+-keep class pl.kamjer.shoppinglist.model.** { *; }
+-keep enum pl.kamjer.shoppinglist.websocketconnect.message.** { *; }
+-keep interface pl.kamjer.shoppinglist.service.service.** { *; }
+-keep class pl.kamjer.shoppinglist.gsonconverter.** { *; }

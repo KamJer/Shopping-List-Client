@@ -24,6 +24,9 @@ public interface AmountTypeDao {
     void updateShoppingItem(ShoppingItem shoppingItems);
 
     @Update
+    void updateShoppingItems(List<ShoppingItem> shoppingItems);
+
+    @Update
     void updateAmountType(AmountType amountType);
 
     @Transaction
@@ -35,6 +38,7 @@ public interface AmountTypeDao {
     @Delete
     void deleteAmountType(AmountType amountType);
 
+    @Transaction
     default void deleteAmountTypeAndSavedTime(AmountType amountType, LocalDateTime savedTime) {
         deleteAmountType(amountType);
         updateUsersSavedTime(savedTime, amountType.getUserName());
@@ -45,10 +49,9 @@ public interface AmountTypeDao {
 
     @Transaction
     default void deleteAmountTypeSoft(AmountType amountType) {
-        findAllShoppingItemsForAmountType(amountType.getLocalAmountTypeId()).forEach(shoppingItem -> {
-            shoppingItem.setDeleted(true);
-            updateShoppingItem(shoppingItem);
-        });
+        List<ShoppingItem> shoppingItems = findAllShoppingItemsForAmountType(amountType.getLocalAmountTypeId());
+        shoppingItems.forEach(shoppingItem -> shoppingItem.setDeleted(true));
+        updateShoppingItems(shoppingItems);
 //        if amount type is not on a server database (amount type id is 0) delete it hard
         if (amountType.getAmountTypeId() != 0) {
             amountType.setDeleted(true);

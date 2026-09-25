@@ -12,6 +12,7 @@ import lombok.extern.java.Log;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okio.ByteString;
+import pl.kamjer.shoppinglist.BuildConfig;
 import pl.kamjer.shoppinglist.websocketconnect.message.Command;
 import pl.kamjer.shoppinglist.websocketconnect.message.Header;
 import pl.kamjer.shoppinglist.websocketconnect.message.Message;
@@ -20,6 +21,8 @@ import pl.kamjer.shoppinglist.websocketconnect.message.SubscribeMessage;
 @AllArgsConstructor
 @Log
 public class MessageBroker {
+
+    private static final boolean LOG_MESSAGES = BuildConfig.DEBUG;
 
     private HashMap<String, SubscribeMessage> subscribeMessages;
     private MutableLiveData<Message> connectedLiveData;
@@ -41,6 +44,10 @@ public class MessageBroker {
     private void handleMessage(okhttp3.WebSocket webSocket, Message message) {
         Optional.ofNullable(subscribeMessages).ifPresent(subscribeMessages -> {
             SubscribeMessage subscribeMessage = subscribeMessages.get(message.getHeaders().get(Header.DEST));
+            if (subscribeMessage == null) {
+                log.warning("No subscription for destination: " + message.getHeaders().get(Header.DEST));
+                return;
+            }
             Gson gson = onMessageHolder.getGsonForSubs(subscribeMessage.getSubscribeUrl());
             String messageBody = message.getHeaders().get(Header.BODY);
             onMessageHolder.getOnMessageAction(subscribeMessage.getSubscribeUrl()).action(webSocket, gson.fromJson(messageBody, subscribeMessage.getType()));
@@ -48,23 +55,27 @@ public class MessageBroker {
     }
 
     private void handleSubscribed(okhttp3.WebSocket webSocket, Message message) {
-        log.info(message.jsonyfy());
+        if (LOG_MESSAGES) {
+            log.info(message.jsonyfy());
+        }
     }
 
     private void handleError(okhttp3.WebSocket webSocket, Message message) {
-        log.warning(message.jsonyfy());
-        subscribeMessages.forEach((s, subscribeMessage) -> {
+        if (LOG_MESSAGES) {
+            log.warning(message.jsonyfy());
+        }
+        Optional.ofNullable(subscribeMessages).ifPresent(subscribeMessages -> subscribeMessages.forEach((s, subscribeMessage) -> {
             subscribeMessage.setSend(false);
             subscribeMessage.setUnsubscribed(true);
-        });
+        }));
         Optional.ofNullable(onMessageHolder.getOnErrorAction()).ifPresent(stringOnMessageAction -> stringOnMessageAction.action(webSocket, message.getHeaders().get(Header.BODY)));
     }
 
     public void handleFailure(okhttp3.WebSocket webSocket, Throwable t, Response response) {
-        subscribeMessages.forEach((s, subscribeMessage) -> {
+        Optional.ofNullable(subscribeMessages).ifPresent(subscribeMessages -> subscribeMessages.forEach((s, subscribeMessage) -> {
             subscribeMessage.setSend(false);
             subscribeMessage.setUnsubscribed(true);
-        });
+        }));
         connectedLiveData.postValue(null);
     }
 

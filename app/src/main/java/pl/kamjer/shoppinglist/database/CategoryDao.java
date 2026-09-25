@@ -26,6 +26,9 @@ public interface CategoryDao {
     @Update
     void updateShoppingItem(ShoppingItem shoppingItems);
 
+    @Update
+    void updateShoppingItems(List<ShoppingItem> shoppingItems);
+
     @Transaction
     default void updateCategoryAndSavedTime(Category category, LocalDateTime savedTime) {
         updateCategory(category);
@@ -46,10 +49,9 @@ public interface CategoryDao {
 
     @Transaction
     default void deleteCategorySoft(Category category) {
-        findAllShoppingItemsForCategory(category.getLocalCategoryId()).forEach(shoppingItem -> {
-            shoppingItem.setDeleted(true);
-            updateShoppingItem(shoppingItem);
-        });
+        List<ShoppingItem> shoppingItems = findAllShoppingItemsForCategory(category.getLocalCategoryId());
+        shoppingItems.forEach(shoppingItem -> shoppingItem.setDeleted(true));
+        updateShoppingItems(shoppingItems);
         if (category.getCategoryId() != 0) {
             category.setDeleted(true);
             updateCategory(category);

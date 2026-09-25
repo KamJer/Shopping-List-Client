@@ -29,12 +29,21 @@ public class User {
     @NonNull
     @EqualsAndHashCode.Include
     private String userName;
-    @ColumnInfo(name = "password")
+    @ColumnInfo(name = "refresh_token")
     @EqualsAndHashCode.Include
-    private String password;
+    private String refreshToken;
     @ColumnInfo(name = "saved_time")
     private LocalDateTime savedTime;
 
     @Ignore
-    private String AccessToken;
+    private String accessToken;
+
+    /**
+     * Plain-text password, used ONLY while logging in / registering on the server
+     * (see {@link pl.kamjer.shoppinglist.util.ServiceUtil#userToUserDto}).
+     * Never persisted - after a successful login the refresh token goes into
+     * {@link #refreshToken}, not here (fix_plan 1.2).
+     */
+    @Ignore
+    private String password;
 }

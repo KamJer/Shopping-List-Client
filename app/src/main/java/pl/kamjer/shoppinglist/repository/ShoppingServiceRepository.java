@@ -2,25 +2,32 @@ package pl.kamjer.shoppinglist.repository;
 
 import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.java.Log;
 import okhttp3.OkHttpClient;
 import pl.kamjer.shoppinglist.BuildConfig;
+import pl.kamjer.shoppinglist.R;
 import pl.kamjer.shoppinglist.activity.logindialog.LoginDialogForcedLogin;
+import pl.kamjer.shoppinglist.di.AppContainer;
 import pl.kamjer.shoppinglist.gsonconverter.LocalDateTimeDeserializer;
 import pl.kamjer.shoppinglist.gsonconverter.LocalDateTimeSerializer;
 import pl.kamjer.shoppinglist.model.dto.AllDto;
@@ -41,6 +48,7 @@ import pl.kamjer.shoppinglist.service.service.UserService;
 import pl.kamjer.shoppinglist.service.service.UtilService;
 import pl.kamjer.shoppinglist.util.NetworkReceiver;
 import pl.kamjer.shoppinglist.util.ServiceUtil;
+import pl.kamjer.shoppinglist.util.exception.TokenRefreshRejectedException;
 import pl.kamjer.shoppinglist.util.funcinterface.OnConnectAction;
 import pl.kamjer.shoppinglist.websocketconnect.WebSocket;
 import pl.kamjer.shoppinglist.websocketconnect.funcIntarface.OnConnectChangeAction;
@@ -65,8 +73,6 @@ public class ShoppingServiceRepository {
 
     private final static String BASE_URL = BuildConfig.HTTP_BASE_URL;
     private final static String WEBSOCKET_BASE_URL = BuildConfig.WEBSOCKET_BASE_URL;
-
-    private static ShoppingServiceRepository shoppingServiceRepository;
 
     private UserService userService;
     private UtilService utilService;
@@ -107,6 +113,13 @@ public class ShoppingServiceRepository {
 
     private TokenAuthenticator tokenAuthenticator = new TokenAuthenticator();
 
+//    single-flight /user/refresh: at most one refresh request may be in flight at a time,
+//    so a token rotation can never be triggered in parallel (see fix_plan 1.6)
+    private final Object refreshLock = new Object();
+    private CompletableFuture<RefreshOutcome> inFlightRefresh;
+    private long sessionEpoch = 0;
+    private boolean sessionExpiredHandled = false;
+
     @Getter
     @Setter
     private boolean initializedWithUser;
@@ -117,19 +130,51 @@ public class ShoppingServiceRepository {
     private OkHttpClient okHttpClientShopping;
     private OkHttpClient okHttpClientRecipe;
 
+//    currently registered NetworkCallback for connectivity watching - must be unregistered on
+//    session teardown and re-registration, otherwise callbacks accumulate and leak (fix_plan 1.3)
+    private ConnectivityManager.NetworkCallback registeredNetworkCallback;
+
     private Gson gson;
 
+    /**
+     * Result of a /user/refresh call, shared by every refresh path in the app
+     * (startup, WS reconnect, REST retry, OkHttp Authenticator).
+     */
+    public static class RefreshOutcome {
+
+        public final TokenDto token;
+        public final boolean rejected;
+        public final int code;
+        public final String message;
+        public final Throwable error;
+
+        private RefreshOutcome(TokenDto token, boolean rejected, int code, String message, Throwable error) {
+            this.token = token;
+            this.rejected = rejected;
+            this.code = code;
+            this.message = message;
+            this.error = error;
+        }
+
+        public static RefreshOutcome success(TokenDto token) {
+            return new RefreshOutcome(token, false, 200, null, null);
+        }
+
+        public static RefreshOutcome rejected(int code, String message) {
+            return new RefreshOutcome(null, true, code, message, null);
+        }
+
+        public static RefreshOutcome httpError(int code, String message) {
+            return new RefreshOutcome(null, false, code, message, null);
+        }
+
+        public static RefreshOutcome networkError(Throwable error) {
+            return new RefreshOutcome(null, false, 0, null, error);
+        }
+    }
+
     public static ShoppingServiceRepository getShoppingServiceRepository() {
-        ShoppingServiceRepository result = shoppingServiceRepository;
-        if (result != null) {
-            return result;
-        }
-        synchronized (ShoppingRepository.class) {
-            if (shoppingServiceRepository == null) {
-                shoppingServiceRepository = new ShoppingServiceRepository();
-            }
-            return shoppingServiceRepository;
-        }
+        return AppContainer.getInstance().getShoppingServiceRepository();
     }
 
     public void initialize() {
@@ -150,11 +195,24 @@ public class ShoppingServiceRepository {
                 .build();
         userService = retrofit.create(UserService.class);
         initializedWithUser = false;
+        resetSessionState();
     }
 
     public void initialize(Context appContext) {
         this.appContext = appContext;
         initialize();
+    }
+
+    /**
+     * Invalidates every refresh result still in flight and re-arms the session-expiry handler.
+     * Trusted at initialization and at every re-login: an ongoing refresh belongs to the
+     * previous session and must not write tokens into the new one (epoch guard, see fix_plan 1.6).
+     */
+    private void resetSessionState() {
+        synchronized (refreshLock) {
+            sessionEpoch++;
+            sessionExpiredHandled = false;
+        }
     }
 
     public void reInitializeWithUser(User user) {
@@ -186,15 +244,17 @@ public class ShoppingServiceRepository {
         utilService = retrofitShoppingList.create(UtilService.class);
         recipeService = retrofitRecipe.create(RecipeService.class);
         tokenAuthenticator.setUser(user);
-        tokenAuthenticator.setAuthApi(userService);
+        tokenAuthenticator.setRefreshSupplier(this::refreshTokensBlocking);
+        tokenAuthenticator.setCurrentEpochSupplier(this::captureEpoch);
         tokenAuthenticator.setOnRefreshTokenPersisted(() -> ShoppingRepository.getShoppingRepository().updateRefreshToken(user));
         tokenAuthenticator.setOnRefreshFailed(this::sessionExpired);
         initializedWithUser = true;
+        resetSessionState();
     }
 
     public void initializeWebSocket(Context appContext, User user) {
         this.appContext = appContext;
-        webSocket = new WebSocket(WEBSOCKET_BASE_URL + shoppingListDomain + "/ws?token=" + user.getAccessToken())
+        webSocket = new WebSocket(WEBSOCKET_BASE_URL + shoppingListDomain + "/ws")
                 .basicWebsocketHeader()
                 .onConnectAction((connected) -> onConnectChangeAction.forEach(onConnectChangeAction1 -> onConnectChangeAction1.action(connected)))
                 .onFailure((webSocket1, t, response) -> {
@@ -220,7 +280,8 @@ public class ShoppingServiceRepository {
                 .subscribe(gson, "/{userName}/putShoppingItem", ShoppingItemDto.class, onMessageActionAddShoppingItem, user.getUserName())
                 .subscribe(gson, "/{userName}/postShoppingItem", ShoppingItemDto.class, onMessageActionUpdateShoppingItem, user.getUserName())
                 .subscribe(gson, "/{userName}/deleteShoppingItem", ShoppingItemDto.class, onMessageActionDeleteShoppingItem, user.getUserName());
-        NetworkReceiver.register(appContext,
+        NetworkReceiver.unregister(appContext, registeredNetworkCallback);
+        registeredNetworkCallback = NetworkReceiver.register(appContext,
                 network -> {
                     log.info("connected");
                     webSocket.connect(okHttpClientShopping);
@@ -232,7 +293,6 @@ public class ShoppingServiceRepository {
     }
 
     public boolean isConnected() {
-//       TODO: fast and dirty fix think about it later
         if (webSocket == null) {
             return false;
         }
@@ -251,50 +311,67 @@ public class ShoppingServiceRepository {
     }
 
     private void reconnectWebsocketWithNewToken() {
-        if (webSocket != null && user != null) {
+        if (webSocket != null) {
             webSocket.disconnect();
-            String url = WEBSOCKET_BASE_URL + shoppingListDomain + "/ws?token=" + user.getAccessToken();
-            webSocket.updateBaseUrl(url);
+            webSocket.updateBaseUrl(WEBSOCKET_BASE_URL + shoppingListDomain + "/ws");
             webSocket.basicWebsocketHeader();
             webSocket.connect(okHttpClientShopping);
         }
     }
 
     public void refreshAndReconnect() {
-        refreshUser(new Callback<>() {
-            @Override
-            public void onResponse(@NonNull Call<TokenDto> call, @NonNull Response<TokenDto> response) {
-                if (response.isSuccessful() && response.body() != null) {
-                    TokenDto tokenDto = response.body();
-                    if (tokenDto.getAccessToken() != null) {
-                        user.setAccessToken(tokenDto.getAccessToken());
-                    }
-                    if (tokenDto.getRefreshToken() != null) {
-                        user.setPassword(tokenDto.getRefreshToken());
-                    }
-                    ShoppingRepository.getShoppingRepository().updateRefreshToken(user);
-                    reconnectWebsocketWithNewToken();
-                } else if (response.code() == 401 || response.code() == 403) {
-                    sessionExpired();
-                }
+        if (user == null) {
+            return;
+        }
+        long epoch = captureEpoch();
+        refreshTokens().whenComplete((outcome, ignored) -> {
+//            a session change (logout/sessionExpired/re-login) while the refresh was in flight
+//            invalidates the result - never write tokens into a different session (epoch guard)
+            if (captureEpoch() != epoch || user == null) {
+                return;
             }
-
-            @Override
-            public void onFailure(@NonNull Call<TokenDto> call, @NonNull Throwable t) {
-                log.warning("Token refresh failed: " + t.getMessage());
+            if (outcome.token != null) {
+                applyRefreshedTokens(outcome.token);
+                reconnectWebsocketWithNewToken();
+            } else if (outcome.rejected) {
+                sessionExpired();
+            } else {
+                log.warning("Token refresh failed: " + (outcome.error != null ? outcome.error : "http " + outcome.code));
             }
         });
     }
 
     public void sessionExpired() {
+        synchronized (refreshLock) {
+//            idempotent: several refresh paths may observe the same 401/403 - the user must be kicked
+//            to the login window once, not N times (see fix_plan 1.6)
+            if (sessionExpiredHandled) {
+                return;
+            }
+            sessionExpiredHandled = true;
+//            bump the epoch so that refresh results still in flight are dropped instead of being
+//            written into the dead session (epoch guard, see fix_plan 1.6)
+            sessionEpoch++;
+        }
         new Handler(Looper.getMainLooper()).post(() -> {
+            if (appContext != null) {
+//                the user must never be kicked back to the login window in silence - show why it happened
+//                (see fix_plan 1.4)
+                Toast.makeText(appContext, appContext.getString(R.string.session_expired_message), Toast.LENGTH_LONG).show();
+            }
             if (user != null) {
                 ShoppingRepository.getShoppingRepository().setLoggedUser(null);
                 ShoppingRepository.getShoppingRepository().deleteUser(user);
                 user = null;
             }
+//            drop the stale tokens held by the authenticator so that a later 401 (e.g. from the login flow)
+//            cannot trigger a refresh with an already-invalid refresh token
+            tokenAuthenticator.setUser(null);
             SharedRepository.getSharedRepository().deleteUser();
             disconnect();
+//            stop watching connectivity for the dead session - the next login registers a fresh callback
+            NetworkReceiver.unregister(appContext, registeredNetworkCallback);
+            registeredNetworkCallback = null;
             if (appContext != null) {
                 Intent loginDialogIntent = new Intent(appContext, LoginDialogForcedLogin.class);
                 loginDialogIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -405,9 +482,101 @@ public class ShoppingServiceRepository {
         call.enqueue(callback);
     }
 
-    public void refreshUser(Callback<TokenDto> callback) {
-        Call<TokenDto> call = userService.refreshUser();
-        call.enqueue(callback);
+    /**
+     * Current session generation. Any refresh started when {@code captureEpoch()} returned N
+     * must verify the epoch is still N before applying its result; otherwise the tokens belong
+     * to a session that is already gone (epoch guard, see fix_plan 1.6).
+     */
+    public long captureEpoch() {
+        synchronized (refreshLock) {
+            return sessionEpoch;
+        }
+    }
+
+    /**
+     * Single-flight /user/refresh. All refresh paths (startup, WS reconnect, REST retry, OkHttp
+     * Authenticator) share one in-flight future, so the refresh token is never used in parallel -
+     * a parallel second refresh would 401 (token already rotated) and make the server revoke the
+     * freshly issued token (see fix_plan 1.6).
+     */
+    public CompletableFuture<RefreshOutcome> refreshTokens() {
+        CompletableFuture<RefreshOutcome> toAwait;
+        synchronized (refreshLock) {
+            if (inFlightRefresh != null) {
+                return inFlightRefresh;
+            }
+            toAwait = new CompletableFuture<>();
+            inFlightRefresh = toAwait;
+        }
+        userService.refreshUser().enqueue(new Callback<>() {
+            @Override
+            public void onResponse(@NonNull Call<TokenDto> call, @NonNull Response<TokenDto> response) {
+                RefreshOutcome outcome;
+                if (response.isSuccessful() && response.body() != null) {
+                    outcome = RefreshOutcome.success(response.body());
+                } else if (response.code() == 401 || response.code() == 403) {
+                    outcome = RefreshOutcome.rejected(response.code(), response.message());
+                } else {
+                    outcome = RefreshOutcome.httpError(response.code(), response.message());
+                }
+                toAwait.complete(outcome);
+                clearInFlightRefresh(toAwait);
+            }
+
+            @Override
+            public void onFailure(@NonNull Call<TokenDto> call, @NonNull Throwable t) {
+                toAwait.complete(RefreshOutcome.networkError(t));
+                clearInFlightRefresh(toAwait);
+            }
+        });
+        return toAwait;
+    }
+
+    private void clearInFlightRefresh(CompletableFuture<RefreshOutcome> future) {
+        synchronized (refreshLock) {
+            if (inFlightRefresh == future) {
+                inFlightRefresh = null;
+            }
+        }
+    }
+
+    /**
+     * Blocking variant used by the OkHttp Authenticator (runs on OkHttp's callback thread).
+     * Throws {@link TokenRefreshRejectedException} when the refresh token itself was rejected,
+     * so the authenticator fails the request instead of retrying with it again.
+     */
+    private TokenDto refreshTokensBlocking() {
+        RefreshOutcome outcome;
+        try {
+            outcome = refreshTokens().get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+        } catch (ExecutionException e) {
+            throw new RuntimeException(e);
+        }
+        if (outcome.token != null) {
+            return outcome.token;
+        }
+        if (outcome.rejected) {
+            throw new TokenRefreshRejectedException();
+        }
+        throw new RuntimeException(outcome.error != null
+                ? outcome.error
+                : new IOException("Token refresh failed, http code " + outcome.code));
+    }
+
+    private void applyRefreshedTokens(TokenDto token) {
+        if (user == null) {
+            return;
+        }
+        if (token.getAccessToken() != null) {
+            user.setAccessToken(token.getAccessToken());
+        }
+        if (token.getRefreshToken() != null) {
+            user.setRefreshToken(token.getRefreshToken());
+        }
+        ShoppingRepository.getShoppingRepository().updateRefreshToken(user);
     }
 
     public void insertRecipe(RecipeDto recipeDto, Callback<RecipeDto> callback) {
@@ -450,29 +619,23 @@ public class ShoppingServiceRepository {
     }
 
     private <T> void refreshAndRetry(Call<T> call, Callback<T> callback, Response<T> originalResponse) {
-        refreshUser(new Callback<>() {
-            @Override
-            public void onResponse(@NonNull Call<TokenDto> c, @NonNull Response<TokenDto> response) {
-                if (response.isSuccessful() && response.body() != null) {
-                    TokenDto tokenDto = response.body();
-                    if (tokenDto.getAccessToken() != null) {
-                        user.setAccessToken(tokenDto.getAccessToken());
-                    }
-                    if (tokenDto.getRefreshToken() != null) {
-                        user.setPassword(tokenDto.getRefreshToken());
-                    }
-                    ShoppingRepository.getShoppingRepository().updateRefreshToken(user);
-                    call.enqueue(callback);
-                } else if (response.code() == 401 || response.code() == 403) {
-                    sessionExpired();
-                } else {
-                    callback.onResponse(call, originalResponse);
-                }
+        if (user == null) {
+            return;
+        }
+        long epoch = captureEpoch();
+        refreshTokens().whenComplete((outcome, ignored) -> {
+            if (captureEpoch() != epoch || user == null) {
+                return;
             }
-
-            @Override
-            public void onFailure(@NonNull Call<TokenDto> c, @NonNull Throwable t) {
-                callback.onFailure(call, t);
+            if (outcome.token != null) {
+                applyRefreshedTokens(outcome.token);
+                call.enqueue(callback);
+            } else if (outcome.rejected) {
+                sessionExpired();
+            } else if (outcome.error != null) {
+                callback.onFailure(call, outcome.error);
+            } else {
+                callback.onResponse(call, originalResponse);
             }
         });
     }

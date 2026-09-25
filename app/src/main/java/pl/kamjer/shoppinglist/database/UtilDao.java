@@ -70,6 +70,26 @@ public interface UtilDao {
     @Update
     void updateUser(User user);
 
+    //        fix_plan 2.1: every per-element "does it exist / find by id" lookup here used to scan the whole
+//        list for each element (O(n^2) on a full sync). Maps keyed by server id / by equality give O(1).
+    static Map<Long, AmountType> toAmountTypeMap(List<AmountType> amountTypes) {
+        return amountTypes.stream().collect(Collectors.toMap(AmountType::getAmountTypeId, amountType -> amountType, (a, b) -> a));
+    }
+
+    static Map<Long, Category> toCategoryMap(List<Category> categories) {
+        return categories.stream().collect(Collectors.toMap(Category::getCategoryId, category -> category, (a, b) -> a));
+    }
+
+    static Map<Long, ShoppingItem> toShoppingItemMap(List<ShoppingItem> shoppingItems) {
+        return shoppingItems.stream().collect(Collectors.toMap(ShoppingItem::getShoppingItemId, shoppingItem -> shoppingItem, (a, b) -> a));
+    }
+
+    static Map<ShoppingItem, ShoppingItem> toShoppingItemEqualsMap(List<ShoppingItem> shoppingItems) {
+//        keyed by equals()/hashCode() (localItemAmountTypeId + itemName + bought; stable under the mutations
+//        smartInsert does, since shoppingItemId/amount are NOT part of equals)
+        return shoppingItems.stream().collect(Collectors.toMap(shoppingItem -> shoppingItem, shoppingItem -> shoppingItem, (a, b) -> a));
+    }
+
     @Transaction
     default void insertAllElements(List<AmountType> amountTypes, List<Category> categories, List<ShoppingItem> shoppingItems) {
         lock.lock();
@@ -78,25 +98,30 @@ public interface UtilDao {
             List<Category> categoriesFromDb = loadAllCategories();
             List<ShoppingItem> shoppingItemsFromDb = loadAllShoppingItems();
 
+            Map<Long, AmountType> amountTypeMapFromDb = toAmountTypeMap(amountTypesFromDb);
+            Map<Long, Category> categoryMapFromDb = toCategoryMap(categoriesFromDb);
+            Map<Long, ShoppingItem> shoppingItemMapFromDb = toShoppingItemMap(shoppingItemsFromDb);
+            Map<ShoppingItem, ShoppingItem> shoppingItemsFromDbByEquals = toShoppingItemEqualsMap(shoppingItemsFromDb);
+
             amountTypes.forEach(amountType -> {
-                if (!amountTypesFromDb.stream().map(AmountType::getAmountTypeId).collect(Collectors.toList()).contains(amountType.getAmountTypeId())) {
+                if (!amountTypeMapFromDb.containsKey(amountType.getAmountTypeId())) {
                     amountType.setLocalAmountTypeId(insertAmountType(amountType));
-                    amountTypesFromDb.add(amountType);
+                    amountTypeMapFromDb.put(amountType.getAmountTypeId(), amountType);
                 }
             });
             categories.forEach(category -> {
-                if (!categoriesFromDb.stream().map(Category::getCategoryId).collect(Collectors.toList()).contains(category.getCategoryId())) {
+                if (!categoryMapFromDb.containsKey(category.getCategoryId())) {
                     category.setLocalCategoryId(insertCategory(category));
-                    categoriesFromDb.add(category);
+                    categoryMapFromDb.put(category.getCategoryId(), category);
                 }
             });
 
             shoppingItems
                     .forEach(shoppingItem -> {
-                        shoppingItem.setLocalItemAmountTypeId(getLocalAmountTypeIdForShoppingItem(amountTypesFromDb, shoppingItem));
-                        shoppingItem.setLocalItemCategoryId(getLocalCategoryIdForShoppingItem(categoriesFromDb, shoppingItem));
-                        if (!shoppingItemsFromDb.stream().map(ShoppingItem::getShoppingItemId).collect(Collectors.toList()).contains(shoppingItem.getShoppingItemId())) {
-                            smartInsertShoppingItem(shoppingItem, shoppingItemsFromDb);
+                        shoppingItem.setLocalItemAmountTypeId(getLocalAmountTypeIdForShoppingItem(amountTypeMapFromDb, shoppingItem));
+                        shoppingItem.setLocalItemCategoryId(getLocalCategoryIdForShoppingItem(categoryMapFromDb, shoppingItem));
+                        if (!shoppingItemMapFromDb.containsKey(shoppingItem.getShoppingItemId())) {
+                            smartInsertShoppingItem(shoppingItem, shoppingItemsFromDbByEquals);
                         }
                     });
         } finally {
@@ -104,14 +129,13 @@ public interface UtilDao {
         }
     }
 
-    default void smartInsertShoppingItem(ShoppingItem shoppingItem, List<ShoppingItem> shoppingItemsFromDb) {
-        Optional<ShoppingItem> existingItem = shoppingItemsFromDb.stream()
-                .filter(item -> item.equals(shoppingItem))
-                .findFirst();
-        if (existingItem.isPresent()) {
-            existingItem.get().setShoppingItemId(shoppingItem.getShoppingItemId());
-            existingItem.get().setAmount(shoppingItem.getAmount());
-            updateShoppingItem(existingItem.get());
+    default void smartInsertShoppingItem(ShoppingItem shoppingItem, Map<ShoppingItem, ShoppingItem> shoppingItemsFromDbByEquals) {
+//        O(1) equals-lookup instead of a linear scan per item (fix_plan 2.1)
+        ShoppingItem existingItem = shoppingItemsFromDbByEquals.get(shoppingItem);
+        if (existingItem != null) {
+            existingItem.setShoppingItemId(shoppingItem.getShoppingItemId());
+            existingItem.setAmount(shoppingItem.getAmount());
+            updateShoppingItem(existingItem);
         } else {
             shoppingItem.setLocalShoppingItemId(insertShoppingItem(shoppingItem));
         }
@@ -125,17 +149,21 @@ public interface UtilDao {
             List<Category> categoriesFromDb = loadAllCategories();
             List<ShoppingItem> shoppingItemsFromDb = loadAllShoppingItems();
 
+            Map<Long, AmountType> amountTypeMapFromDb = toAmountTypeMap(amountTypesFromDb);
+            Map<Long, Category> categoryMapFromDb = toCategoryMap(categoriesFromDb);
+            Map<Long, ShoppingItem> shoppingItemMapFromDb = toShoppingItemMap(shoppingItemsFromDb);
+
             shoppingItems.forEach(shoppingItem -> {
-                shoppingItem.setLocalItemAmountTypeId(getLocalAmountTypeIdForShoppingItem(amountTypesFromDb, shoppingItem));
-                shoppingItem.setLocalItemCategoryId(getLocalCategoryIdForShoppingItem(categoriesFromDb, shoppingItem));
-                shoppingItem.setLocalShoppingItemId(getLocalShoppingItemIdForShoppingItem(shoppingItemsFromDb, shoppingItem));
+                shoppingItem.setLocalItemAmountTypeId(getLocalAmountTypeIdForShoppingItem(amountTypeMapFromDb, shoppingItem));
+                shoppingItem.setLocalItemCategoryId(getLocalCategoryIdForShoppingItem(categoryMapFromDb, shoppingItem));
+                shoppingItem.setLocalShoppingItemId(getLocalShoppingItemIdForShoppingItem(shoppingItemMapFromDb, shoppingItem));
             });
             deleteListShoppingItem(shoppingItems);
             amountTypes.forEach(amountType ->
-                    amountType.setLocalAmountTypeId(getLocalAmountTypeId(amountTypesFromDb, amountType)));
+                    amountType.setLocalAmountTypeId(getLocalAmountTypeId(amountTypeMapFromDb, amountType)));
             deleteListAmountType(amountTypes);
             categories.forEach(category ->
-                    category.setLocalCategoryId(getLocalCategoryId(categoriesFromDb, category)));
+                    category.setLocalCategoryId(getLocalCategoryId(categoryMapFromDb, category)));
             deleteListCategory(categories);
         } finally {
             lock.unlock();
@@ -169,16 +197,20 @@ public interface UtilDao {
             List<Category> categoriesFromDb = loadAllCategories();
             List<ShoppingItem> shoppingItemsFromDb = loadAllShoppingItems();
 
+            Map<Long, AmountType> amountTypeMapFromDb = toAmountTypeMap(amountTypesFromDb);
+            Map<Long, Category> categoryMapFromDb = toCategoryMap(categoriesFromDb);
+            Map<Long, ShoppingItem> shoppingItemMapFromDb = toShoppingItemMap(shoppingItemsFromDb);
+
             amountTypes.forEach(amountType -> {
                 if (amountType.getLocalAmountTypeId() == 0L) {
-                    amountType.setLocalAmountTypeId(getLocalAmountTypeId(amountTypesFromDb, amountType));
+                    amountType.setLocalAmountTypeId(getLocalAmountTypeId(amountTypeMapFromDb, amountType));
                 }
                 amountType.setUpdated(false);
                 updateAmountType(amountType);
             });
             categories.forEach(category -> {
                 if (category.getLocalCategoryId() == 0L) {
-                    category.setLocalCategoryId(getLocalCategoryId(categoriesFromDb, category));
+                    category.setLocalCategoryId(getLocalCategoryId(categoryMapFromDb, category));
                 }
                 category.setUpdated(false);
                 updateCategory(category);
@@ -186,10 +218,10 @@ public interface UtilDao {
 
             shoppingItems.forEach(shoppingItem -> {
 //            this item necessary has this amountTypes in a database if it does not it need to throw exception
-                shoppingItem.setLocalItemAmountTypeId(getLocalAmountTypeIdForShoppingItem(amountTypesFromDb, shoppingItem));
-                shoppingItem.setLocalItemCategoryId(getLocalCategoryIdForShoppingItem(categoriesFromDb, shoppingItem));
+                shoppingItem.setLocalItemAmountTypeId(getLocalAmountTypeIdForShoppingItem(amountTypeMapFromDb, shoppingItem));
+                shoppingItem.setLocalItemCategoryId(getLocalCategoryIdForShoppingItem(categoryMapFromDb, shoppingItem));
                 if (shoppingItem.getLocalShoppingItemId() == 0L) {
-                    shoppingItem.setLocalShoppingItemId(getLocalShoppingItemIdForShoppingItem(shoppingItemsFromDb, shoppingItem));
+                    shoppingItem.setLocalShoppingItemId(getLocalShoppingItemIdForShoppingItem(shoppingItemMapFromDb, shoppingItem));
                 }
                 shoppingItem.setUpdated(false);
                 updateShoppingItem(shoppingItem);
@@ -225,48 +257,33 @@ public interface UtilDao {
         updateUser(user);
     }
 
-    default Long getLocalAmountTypeIdForShoppingItem(List<AmountType> amountTypes, ShoppingItem shoppingItem) {
-        return amountTypes
-                .stream()
-                .filter(amountType -> shoppingItem.getItemAmountTypeId() == amountType.getAmountTypeId())
-                .findFirst()
+    default Long getLocalAmountTypeIdForShoppingItem(Map<Long, AmountType> amountTypes, ShoppingItem shoppingItem) {
+        return Optional.ofNullable(amountTypes.get(shoppingItem.getItemAmountTypeId()))
                 .map(AmountType::getLocalAmountTypeId)
                 .orElseThrow(() -> new NoUserFoundException("No AmountType found for that id: " + shoppingItem.getItemAmountTypeId()));
     }
 
-    default Long getLocalCategoryIdForShoppingItem(List<Category> category, ShoppingItem shoppingItem) {
-        return category
-                .stream()
-                .filter(amountType -> shoppingItem.getItemCategoryId() == amountType.getCategoryId())
-                .findFirst()
+    default Long getLocalCategoryIdForShoppingItem(Map<Long, Category> category, ShoppingItem shoppingItem) {
+        return Optional.ofNullable(category.get(shoppingItem.getItemCategoryId()))
                 .map(Category::getLocalCategoryId)
                 .orElseThrow(() -> new NoUserFoundException("No Category found for that id: " + shoppingItem.getItemCategoryId()));
     }
 
-    default Long getLocalShoppingItemIdForShoppingItem(List<ShoppingItem> shoppingItems, ShoppingItem shoppingItem) {
-        return shoppingItems
-                .stream()
-                .filter(shoppingItemFromDb -> shoppingItemFromDb.getShoppingItemId() == shoppingItem.getShoppingItemId())
-                .findFirst()
+    default Long getLocalShoppingItemIdForShoppingItem(Map<Long, ShoppingItem> shoppingItems, ShoppingItem shoppingItem) {
+        return Optional.ofNullable(shoppingItems.get(shoppingItem.getShoppingItemId()))
                 .map(ShoppingItem::getLocalShoppingItemId)
                 .orElseThrow(() -> new NoUserFoundException("No ShoppingItem found for that id: " + shoppingItem.getShoppingItemId()));
     }
 
-    default Long getLocalAmountTypeId(List<AmountType> amountTypes, AmountType amountType) {
-        return amountTypes
-                .stream()
-                .filter(amountTypeFromDb -> amountTypeFromDb.getAmountTypeId() == amountType.getAmountTypeId())
-                .findFirst()
+    default Long getLocalAmountTypeId(Map<Long, AmountType> amountTypes, AmountType amountType) {
+        return Optional.ofNullable(amountTypes.get(amountType.getAmountTypeId()))
                 .map(AmountType::getLocalAmountTypeId)
 //                if element does not exist in database it will insert it to it androidx return it local id
                 .orElseGet(() -> insertAmountType(amountType));
     }
 
-    default Long getLocalCategoryId(List<Category> categories, Category category) {
-        return categories
-                .stream()
-                .filter(categoryFromDb -> categoryFromDb.getCategoryId() == category.getCategoryId())
-                .findFirst()
+    default Long getLocalCategoryId(Map<Long, Category> categories, Category category) {
+        return Optional.ofNullable(categories.get(category.getCategoryId()))
                 .map(Category::getLocalCategoryId)
                 .orElse(0L);
     }

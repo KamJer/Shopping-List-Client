@@ -4,24 +4,28 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import java.io.IOException;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import okhttp3.Authenticator;
-import okhttp3.HttpUrl;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.Route;
 import pl.kamjer.shoppinglist.model.dto.TokenDto;
 import pl.kamjer.shoppinglist.model.user.User;
-import pl.kamjer.shoppinglist.service.service.UserService;
+import pl.kamjer.shoppinglist.util.exception.TokenRefreshRejectedException;
 
 @NoArgsConstructor
 @Setter
 public class TokenAuthenticator implements Authenticator {
 
     private User user;
-    private UserService authApi;
+//    shared single-flight refresh provided by ShoppingServiceRepository (see fix_plan 1.6),
+//    used instead of a private execute() so the refresh token can never be used in parallel
+    private Supplier<TokenDto> refreshSupplier;
+    private LongSupplier currentEpochSupplier;
     private Runnable onTokenRefreshed;
     private Runnable onRefreshTokenPersisted;
     private Runnable onRefreshFailed;
@@ -30,7 +34,7 @@ public class TokenAuthenticator implements Authenticator {
     @Override
     public Request authenticate(Route route, @NonNull Response response) throws IOException {
 
-        if (user == null || authApi == null) {
+        if (user == null || refreshSupplier == null) {
             return null;
         }
 
@@ -47,22 +51,37 @@ public class TokenAuthenticator implements Authenticator {
             return null;
         }
 
+//        login (401/403 on POST /user/log = wrong credentials) and registration (POST /user) are their own
+//        auth flows - a failure there must surface to the UI instead of triggering this refresh/re-auth chain
+//        (a stale refresh token left in this authenticator would otherwise bounce the user back to the login
+//        window through sessionExpired() without any message - see fix_plan 1.4)
+        String url = response.request().url().toString();
+        if (url.contains("/log") || url.endsWith("/user")) {
+            return null;
+        }
+
         synchronized (this) {
             if (responseCount(response) >= 2) {
                 return null;
             }
 
-            String currentRefreshToken = user.getPassword();
+//            snapshot the session epoch before the blocking refresh; if the session changes while the
+//            refresh is in flight the tokens must never touch the new session (epoch guard, fix_plan 1.6)
+            long epoch = currentEpochSupplier != null ? currentEpochSupplier.getAsLong() : -1;
 
-            retrofit2.Response<TokenDto> refreshResponse = authApi.refreshUser("Bearer " + currentRefreshToken).execute();
+            try {
+//                single-flight refresh shared with the rest of the app - parallel refreshes with the
+//                same refresh token are impossible now (they would rotate the token twice and make the
+//                server revoke the freshly issued one, see fix_plan 1.6)
+                TokenDto refreshedToken = refreshSupplier.get();
 
-            if (refreshResponse.isSuccessful() && refreshResponse.body() != null) {
-                String newAccessToken = refreshResponse.body().getAccessToken();
-                String newRefreshToken = refreshResponse.body().getRefreshToken();
+                if (currentEpochSupplier != null && currentEpochSupplier.getAsLong() != epoch) {
+                    return null;
+                }
 
-                user.setAccessToken(newAccessToken);
-                if (newRefreshToken != null) {
-                    user.setPassword(newRefreshToken);
+                user.setAccessToken(refreshedToken.getAccessToken());
+                if (refreshedToken.getRefreshToken() != null) {
+                    user.setRefreshToken(refreshedToken.getRefreshToken());
                 }
 
                 if (onRefreshTokenPersisted != null) {
@@ -73,34 +92,29 @@ public class TokenAuthenticator implements Authenticator {
                     onTokenRefreshed.run();
                 }
 
-                HttpUrl url = response.request().url();
                 Request.Builder requestBuilder = response.request().newBuilder();
 
-                if (url.queryParameter("token") != null) {
-//                    WebSocket handshake to the shopping server: the token is passed only via the "token" query
-//                    parameter, the server ignores the Authorization header, so it is removed from the request
-                    requestBuilder
-                            .removeHeader("Authorization")
-                            .url(url.newBuilder()
-                                    .setQueryParameter("token", newAccessToken)
-                                    .build());
-                } else {
-//                    REST calls to the sec/recipe servers read the token from the Authorization header
-                    requestBuilder.header("Authorization", "Bearer " + newAccessToken);
-                }
+//                WebSocket handshake (shopping server) and REST calls (sec/recipe servers) both read the token
+//                from the Authorization header; the "token" query parameter is only used by the Web client
+                requestBuilder.header("Authorization", "Bearer " + refreshedToken.getAccessToken());
 
                 return requestBuilder.build();
-            }
-//            the refresh endpoint itself responded with 401/403, which means the refresh token is no longer
-//            valid (expired or revoked). There is nothing to retry with, so the user has to log in again.
-            else if (refreshResponse.code() == 401 || refreshResponse.code() == 403) {
-                if (onRefreshFailed != null) {
-                    onRefreshFailed.run();
+            } catch (TokenRefreshRejectedException e) {
+//                the refresh endpoint itself responded wth 401/403, which means the refresh token is no
+//                longer valid (expired or revoked). There is nothing to retry with, so the user has to log
+//                in again - but only if the session is still the one that started this refresh
+                if (currentEpochSupplier == null || currentEpochSupplier.getAsLong() == epoch) {
+                    if (onRefreshFailed != null) {
+                        onRefreshFailed.run();
+                    }
                 }
+                return null;
+            } catch (Exception e) {
+//                network/other failure - give up on this request; the normal refresh paths
+//                (WS reconnect, REST retry, startup) will retry the refresh later
+                return null;
             }
         }
-
-        return null;
     }
 
     private int responseCount(Response response) {

@@ -97,7 +97,7 @@ public class ServiceUtil {
     }
 
     public static ExceptionDto toExceptionDto(Throwable e) {
-        return ExceptionDto.builder().massage(e.getMessage()).stackTrace(e.getStackTrace()).build();
+        return ExceptionDto.builder().message(e.getMessage()).stackTrace(e.getStackTrace()).build();
     }
 
     public static AllDto collectEntitiyToAllDto(User user, List<AmountType> amountTypes, List<Category> categories, List<ShoppingItem> shoppingItems) {

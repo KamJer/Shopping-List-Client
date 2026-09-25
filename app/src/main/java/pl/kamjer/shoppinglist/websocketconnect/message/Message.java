@@ -11,10 +11,12 @@ import lombok.Getter;
 @Getter
 public class Message {
 
+    private static final Gson MESSAGE_GSON = new Gson();
+
     private Command command;
     private HashMap<Header, String> headers;
 
     public String jsonyfy() {
-        return new Gson().toJson(this) + "\0";
+        return MESSAGE_GSON.toJson(this) + "\0";
     }
 }

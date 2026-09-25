@@ -12,6 +12,7 @@ import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
@@ -24,6 +25,7 @@ import pl.kamjer.shoppinglist.activity.GenericActivity;
 import pl.kamjer.shoppinglist.activity.ShoppingListActionBar;
 import pl.kamjer.shoppinglist.activity.logindialog.usersrecyclerview.UsersRecyclerViewAdapter;
 import pl.kamjer.shoppinglist.activity.shoppinglistactiviti.ShoppingListActivity;
+import pl.kamjer.shoppinglist.di.AppContainer;
 import pl.kamjer.shoppinglist.model.dto.TokenDto;
 import pl.kamjer.shoppinglist.model.user.User;
 import pl.kamjer.shoppinglist.repository.SharedRepository;
@@ -63,16 +65,18 @@ public class LoginDialogOptionalLogin extends GenericActivity {
         loginDialogViewModel.loginUser(user, new Callback<>() {
             @Override
             public void onResponse(@NonNull Call<TokenDto> call, @NonNull Response<TokenDto> response) {
-                Optional.ofNullable(response.body())
-                        .ifPresent(tokenDto -> {
-                            if (tokenDto.getRefreshToken() != null && tokenDto.getAccessToken() != null) {
-                                user.setPassword(tokenDto.getRefreshToken());
-                                user.setAccessToken(tokenDto.getAccessToken());
-                                logUserInAndInitialize(user);
-                            } else {
-                                actOnErrorLogin();
-                            }
-                        });
+                if (response.isSuccessful() && response.body() != null) {
+                    TokenDto tokenDto = response.body();
+                    if (tokenDto.getRefreshToken() != null && tokenDto.getAccessToken() != null) {
+                        user.setRefreshToken(tokenDto.getRefreshToken());
+                        user.setAccessToken(tokenDto.getAccessToken());
+                        logUserInAndInitialize(user);
+                    } else {
+                        actOnErrorLogin(response);
+                    }
+                } else {
+                    actOnErrorLogin(response);
+                }
             }
 
             @Override
@@ -115,12 +119,8 @@ public class LoginDialogOptionalLogin extends GenericActivity {
         inflate(R.layout.login_dialog_layout, R.id.login_dialog_id);
 
         if (ShoppingRepository.getShoppingRepository().getExecutorService() == null) {
-            ShoppingServiceRepository.getShoppingServiceRepository().initialize(this);
-            SharedRepository.getSharedRepository().initialize(this);
             try {
-                ShoppingRepository.getShoppingRepository().initialize(
-                        this,
-                        ShoppingServiceRepository.getShoppingServiceRepository());
+                AppContainer.getInstance().initialize(getApplicationContext());
             } catch (InvalidAlgorithmParameterException | NoSuchAlgorithmException |
                      NoSuchProviderException e) {
                 throw new RuntimeException(e);
@@ -161,8 +161,19 @@ public class LoginDialogOptionalLogin extends GenericActivity {
         loginDialogViewModel.setOnUsersObserver(this, users -> usersRecyclerViewAdapter.setUsers(users));
     }
 
-    private void actOnErrorLogin() {
-        createToast(getString(R.string.no_such_user_exists_message));
+    private void actOnErrorLogin(@Nullable Response<TokenDto> response) {
+        String message = Optional.ofNullable(response)
+                .flatMap(r -> Optional.ofNullable(r.errorBody()))
+                .map(responseBody -> {
+                    try {
+                        return responseBody.string();
+                    } catch (IOException e) {
+                        return null;
+                    }
+                })
+                .filter(s -> !s.isEmpty())
+                .orElse(getString(R.string.no_such_user_exists_message));
+        createToast(message);
     }
 
     /**

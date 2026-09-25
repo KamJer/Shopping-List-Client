@@ -19,9 +19,9 @@ import pl.kamjer.shoppinglist.util.funcinterface.ConnectionStateChange;
 @AllArgsConstructor
 public class NetworkReceiver {
 
-    public static void register(Context context,
-                                 ConnectionStateChange connectAction,
-                                 ConnectionStateChange failureAction) {
+    public static ConnectivityManager.NetworkCallback register(Context context,
+                                                               ConnectionStateChange connectAction,
+                                                               ConnectionStateChange failureAction) {
 
         ConnectivityManager connectivityManager = (ConnectivityManager) context.getSystemService(CONNECTIVITY_SERVICE);
 
@@ -41,6 +41,16 @@ public class NetworkReceiver {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build();
         connectivityManager.registerNetworkCallback(networkRequest, networkCallback);
+        return networkCallback;
+    }
+
+    public static void unregister(Context context, ConnectivityManager.NetworkCallback networkCallback) {
+        if (context != null && networkCallback != null) {
+//            removes the previously registered callback from the ConnectivityService (fix_plan 1.3);
+//            must be the exact instance that was registered
+            ConnectivityManager connectivityManager = (ConnectivityManager) context.getSystemService(CONNECTIVITY_SERVICE);
+            connectivityManager.unregisterNetworkCallback(networkCallback);
+        }
     }
 
 }

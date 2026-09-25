@@ -10,7 +10,7 @@ android {
         buildConfig = true
     }
 
-    val serverHost = providers.gradleProperty("SERVER_HOST").orElse("192.168.1.11").get()
+    val serverHost = providers.gradleProperty("SERVER_HOST").orElse("192.168.1.19").get()
 
     defaultConfig {
         applicationId = "pl.kamjer.shoppinglist"
@@ -24,6 +24,8 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

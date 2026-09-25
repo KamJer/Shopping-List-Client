@@ -10,8 +10,8 @@ import com.google.gson.Gson;
 
 import java.lang.reflect.Type;
 import java.util.HashMap;
-import java.util.LinkedList;
 import java.util.NoSuchElementException;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.Optional;
 
 import lombok.Getter;
@@ -19,6 +19,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.java.Log;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import pl.kamjer.shoppinglist.BuildConfig;
 import pl.kamjer.shoppinglist.websocketconnect.funcIntarface.OnClosedAction;
 import pl.kamjer.shoppinglist.websocketconnect.funcIntarface.OnConnectChangeAction;
 import pl.kamjer.shoppinglist.websocketconnect.funcIntarface.OnFailureAction;
@@ -36,16 +37,18 @@ public class WebSocket {
 
     private static final String NOT_OPEN_EXCEPTION_MESSAGE = "Connection not open";
     private static final String NO_SUCH_SUBS_EXCEPTION_MESSAGE = "There is no subscription with such id";
+    private static final boolean LOG_MESSAGES = BuildConfig.DEBUG;
 
     private final Request.Builder request;
     private String baseUrl;
     private final WebSocketConnectorListener webSocketListener;
     private final MutableLiveData<HashMap<String, SubscribeMessage>> subscribeMessagesLiveData;
-    private final MutableLiveData<LinkedList<Message>> messageQueueLiveData;
+    private final MutableLiveData<ConcurrentLinkedQueue<Message>> messageQueueLiveData;
     private final MutableLiveData<Message> connectedLiveData;
     private final OnMessageHolder onMessageHolder;
 
     private okhttp3.WebSocket okHttpWebSocket;
+    private boolean observersRegistered;
 
     private OnConnectChangeAction onConnectAction;
 
@@ -59,7 +62,7 @@ public class WebSocket {
 //        if message is not null it means connection was successful
         if (openMessage != null) {
             sendSavedSubs(getSubscribeMessageValue());
-            LinkedList<Message> sendMessages = getStompMessagesValue();
+            ConcurrentLinkedQueue<Message> sendMessages = getStompMessagesValue();
             while (!sendMessages.isEmpty()) {
                 Message message = sendMessages.poll();
                 message.getHeaders().put(Header.ID, getOpenValue()
@@ -71,7 +74,7 @@ public class WebSocket {
         onConnectAction.action(openMessage != null);
     };
 
-    private Observer<LinkedList<Message>> messageQueueLiveDataObserver = sendMessages -> {
+    private Observer<ConcurrentLinkedQueue<Message>> messageQueueLiveDataObserver = sendMessages -> {
         if (getOpenValue().isPresent()) {
             while (!sendMessages.isEmpty()) {
                 Message message = sendMessages.poll();
@@ -86,7 +89,7 @@ public class WebSocket {
         this.baseUrl = baseUrl;
         this.webSocketListener = new WebSocketConnectorListener();
         this.subscribeMessagesLiveData = new MutableLiveData<>(new HashMap<>());
-        this.messageQueueLiveData = new MutableLiveData<>(new LinkedList<>());
+        this.messageQueueLiveData = new MutableLiveData<>(new ConcurrentLinkedQueue<>());
         this.connectedLiveData =new MutableLiveData<>();
         this.onMessageHolder =new OnMessageHolder(new HashMap<>(), new HashMap<>(), null);
 
@@ -97,8 +100,10 @@ public class WebSocket {
         Optional.ofNullable(okHttpWebSocket).ifPresent(webSocket ->
                 subscribeMessages.values().forEach(subscribeMessage -> {
                             if (subscribeMessage.isSend() && subscribeMessage.isUnsubscribed()) {
-                                log.info("Sending message by websocket connection:\n" +
-                                        subscribeMessage.getUnsubscribeMessage() + "\n");
+                                if (LOG_MESSAGES) {
+                                    log.info("Sending message by websocket connection:\n" +
+                                            subscribeMessage.getUnsubscribeMessage() + "\n");
+                                }
                                 if (webSocket.send(subscribeMessage.getUnsubscribeMessage())) {
                                     subscribeMessage.setSend(false);
                                     subscribeMessage.setUnsubscribed(true);
@@ -106,8 +111,10 @@ public class WebSocket {
                                     getOnMessageHolder().removeOnMessageAction(subscribeMessage.getBaseUrl());
                                 }
                             } else if (!subscribeMessage.isSend()) {
-                                log.info("Sending message by websocket connection:\n" +
-                                        subscribeMessage.getSubscribeMessage() + "\n");
+                                if (LOG_MESSAGES) {
+                                    log.info("Sending message by websocket connection:\n" +
+                                            subscribeMessage.getSubscribeMessage() + "\n");
+                                }
                                 if (webSocket.send(subscribeMessage.getSubscribeMessage())) {
                                     subscribeMessage.setSend(true);
                                     subscribeMessage.setUnsubscribed(false);
@@ -117,7 +124,9 @@ public class WebSocket {
     }
 
     private void sendMessage(Message message) {
-        log.info("Sending message by websocket connection:\n" + message.jsonyfy());
+        if (LOG_MESSAGES) {
+            log.info("Sending message by websocket connection:\n" + message.jsonyfy());
+        }
         Optional.ofNullable(okHttpWebSocket).ifPresent(webSocket -> webSocket.send(message.jsonyfy()));
     }
 
@@ -139,9 +148,12 @@ public class WebSocket {
         if (!isConnected()) {
             //        makes sure that observers are set on main thread
             new Handler(Looper.getMainLooper()).post(() -> {
-                subscribeMessagesLiveData.observeForever(subscribeMessagesLiveDataObserver);
-                connectedLiveData.observeForever(connectedLiveDataObserver);
-                messageQueueLiveData.observeForever(messageQueueLiveDataObserver);
+                if (!observersRegistered) {
+                    subscribeMessagesLiveData.observeForever(subscribeMessagesLiveDataObserver);
+                    connectedLiveData.observeForever(connectedLiveDataObserver);
+                    messageQueueLiveData.observeForever(messageQueueLiveDataObserver);
+                    observersRegistered = true;
+                }
 
                 webSocketListener.setMessageBroker(new MessageBroker(getSubscribeMessageValue(), connectedLiveData, onMessageHolder));
                 webSocketListener.setGson(new Gson());
@@ -155,6 +167,7 @@ public class WebSocket {
         subscribeMessagesLiveData.removeObserver(subscribeMessagesLiveDataObserver);
         connectedLiveData.removeObserver(connectedLiveDataObserver);
         messageQueueLiveData.removeObserver(messageQueueLiveDataObserver);
+        observersRegistered = false;
     }
 
     public WebSocket disconnect() {
@@ -163,13 +176,15 @@ public class WebSocket {
 
         resetSubscriptions();
         connectedLiveData.postValue(null);
+        unregisterObservers();
         return this;
     }
 
     public WebSocket disconnect(int code, String reason) {
         resetSubscriptions();
-        okHttpWebSocket.close(code, reason);
+        Optional.ofNullable(okHttpWebSocket).ifPresent(webSocket -> webSocket.close(code, reason));
         connectedLiveData.postValue(null);
+        unregisterObservers();
         return this;
     }
 
@@ -291,12 +306,12 @@ public class WebSocket {
         return Optional.ofNullable(connectedLiveData.getValue());
     }
 
-    private LinkedList<Message> getStompMessagesValue() {
-        return Optional.ofNullable(messageQueueLiveData.getValue()).orElse(new LinkedList<>());
+    private ConcurrentLinkedQueue<Message> getStompMessagesValue() {
+        return Optional.ofNullable(messageQueueLiveData.getValue()).orElse(new ConcurrentLinkedQueue<>());
     }
 
     private void addMessage(Message message) {
-        LinkedList<Message> messages = getStompMessagesValue();
+        ConcurrentLinkedQueue<Message> messages = getStompMessagesValue();
         messages.add(message);
         messageQueueLiveData.postValue(messages);
     }

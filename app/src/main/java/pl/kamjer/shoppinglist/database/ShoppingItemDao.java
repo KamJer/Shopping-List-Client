@@ -10,7 +10,6 @@ import androidx.room.Update;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Optional;
 
 import pl.kamjer.shoppinglist.model.shopping_list.AmountType;
 import pl.kamjer.shoppinglist.model.shopping_list.ShoppingItem;
@@ -55,10 +54,8 @@ public interface ShoppingItemDao {
 
     @Transaction
     default void deleteShoppingItemsSoft(List<ShoppingItem> shoppingItems) {
-        shoppingItems.forEach(shoppingItem -> {
-            shoppingItem.setDeleted(true);
-            updateShoppingItem(shoppingItem);
-        });
+        shoppingItems.forEach(shoppingItem -> shoppingItem.setDeleted(true));
+        updateShoppingItems(shoppingItems);
     }
 
     @Transaction
@@ -71,21 +68,22 @@ public interface ShoppingItemDao {
 
     @Transaction
     default void updateShoppingItemsAmountTypeAndDeleteAmountType(AmountType amountTypeToDelete, AmountType amountTypeToChange) {
-        findAllShoppingItemsForUser(amountTypeToDelete.getLocalAmountTypeId()).forEach(shoppingItem -> {
-            shoppingItem.setLocalItemAmountTypeId(amountTypeToChange.getLocalAmountTypeId());
-            updateShoppingItem(shoppingItem);
-        });
+        List<ShoppingItem> shoppingItems = findAllShoppingItemsForUser(amountTypeToDelete.getLocalAmountTypeId());
+        shoppingItems.forEach(shoppingItem -> shoppingItem.setLocalItemAmountTypeId(amountTypeToChange.getLocalAmountTypeId()));
+        updateShoppingItems(shoppingItems);
         amountTypeToDelete.setDeleted(true);
         updateAmountType(amountTypeToDelete);
     }
 
+    @Query("SELECT * FROM SHOPPING_ITEM WHERE user_name=:userName AND item_name=:itemName AND local_item_amount_type_id=:localItemAmountTypeId AND bought=:bought LIMIT 1")
+    ShoppingItem findShoppingItemByKey(String userName, String itemName, long localItemAmountTypeId, boolean bought);
+
     @Transaction
     default void insertShoppingItemSmart(ShoppingItem shoppingItem, User user) {
-        List<ShoppingItem> shoppingItems = loadAllShoppingItemsForUser(user.getUserName());
-        Optional<ShoppingItem> opShoppingItem = shoppingItems.stream().filter(shoppingItem1 -> shoppingItem1.equals(shoppingItem)).findFirst();
-        if (opShoppingItem.isPresent()) {
-            opShoppingItem.get().setAmount(opShoppingItem.get().getAmount() + shoppingItem.getAmount());
-            updateShoppingItemFlag(opShoppingItem.get());
+        ShoppingItem existing = findShoppingItemByKey(user.getUserName(), shoppingItem.getItemName(), shoppingItem.getLocalItemAmountTypeId(), shoppingItem.isBought());
+        if (existing != null) {
+            existing.setAmount(existing.getAmount() + shoppingItem.getAmount());
+            updateShoppingItemFlag(existing);
         } else {
             shoppingItem.setLocalShoppingItemId(insertShoppingItem(shoppingItem));
         }

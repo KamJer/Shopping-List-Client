@@ -6,6 +6,6 @@ import lombok.Getter;
 @Builder
 @Getter
 public class ExceptionDto extends Dto{
-    private String massage;
+    private String message;
     private StackTraceElement[] stackTrace;
 }

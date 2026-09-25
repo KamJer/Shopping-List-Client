@@ -46,7 +46,7 @@ public class CategoryViewHolder extends RecyclerView.ViewHolder {
                 if (shoppingItemRecyclerViewAdapter1.getShoppingItemWithAmountTypeAndCategories().isEmpty()) {
                     return;
                 }
-                shoppingItemRecyclerViewAdapter1.setExpended(!shoppingItemRecyclerViewAdapter1.isExpended());
+                shoppingItemRecyclerViewAdapter1.setExpanded(!shoppingItemRecyclerViewAdapter1.isExpanded());
                 collapseClicked = !collapseClicked;
                 shoppingItemRecyclerViewAdapter1.notifyDataSetChanged();
             });
@@ -155,7 +155,7 @@ public class CategoryViewHolder extends RecyclerView.ViewHolder {
             } else {
                 collapseIndicator.setVisibility(View.GONE);
             }
-            shoppingItemRecyclerViewAdapter1.setExpended(!shoppingItemRecyclerViewAdapter1.isExpended());
+            shoppingItemRecyclerViewAdapter1.setExpanded(!shoppingItemRecyclerViewAdapter1.isExpanded());
             collapseClicked = !collapseClicked;
             shoppingItemRecyclerViewAdapter1.notifyDataSetChanged();
         });

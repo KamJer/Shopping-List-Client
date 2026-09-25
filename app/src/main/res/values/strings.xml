@@ -47,6 +47,7 @@
     <string name="connector_indicator_tutorial_exp">Indykator połączenia z internetem, kolor czerwony oznacza brak połaczenia, kliknji by spróbować nawiązać połączenie</string>
     <string name="indicator_green_tutorial_exp">Kolor zielony oznacza że wszystko w porzadku z połączeniem</string>
     <string name="password_encryption_error_info">Nie udało się załadowac bazy danych, skontaktuj się z administratorem aplikacji</string>
+    <string name="session_expired_message">Sesja wygasła lub dane logowania nie są już ważne — zaloguj się ponownie</string>
     <string name="encryption_key_reset_message">Klucz szyfrowania został zresetowany z powodów bezpieczeństwa. Lokalne dane zostały utracone. Nastąpi synchronizacja z serwera.</string>
     <string name="delete_category">Usuń kategorię</string>
     <string name="edit_category">Edytuj kategorię</string>
@@ -67,6 +68,8 @@
     <string name="recipe_picture">Zdjęcie przepisu</string>
     <string name="recipe_name">Tytuł przepisu</string>
     <string name="recipe_desc">Dłuższy opis przepisu, który może zajmować więcej miejsca…</string>
+    <string name="edit_recipe_desc">Edytuj przepis</string>
+    <string name="delete_recipe_desc">Usuń przepis</string>
     <string name="step_number_hint">nr. kroku</string>
     <string name="step_desc_hint">Opis kroku</string>
     <string name="steps_recipe_layout_text">Kroki</string>

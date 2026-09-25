@@ -10,6 +10,7 @@ import java.util.Optional;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import pl.kamjer.shoppinglist.R;
+import pl.kamjer.shoppinglist.di.AppContainer;
 import pl.kamjer.shoppinglist.model.user.User;
 
 @RequiredArgsConstructor
@@ -18,8 +19,6 @@ public class SharedRepository {
     private static final String USER_NAME_FIELD_NAME = "userName";
     private static final String TUTORIAL_SEEN_FIELD_NAME = "tutorialSeen";
 
-    private static SharedRepository sharedRepository;
-
     @Getter
     private SharedPreferences sharedPref;
 
@@ -27,16 +26,7 @@ public class SharedRepository {
     private String user;
 
     public static SharedRepository getSharedRepository() {
-        SharedRepository result = sharedRepository;
-        if (result != null) {
-            return result;
-        }
-        synchronized (ShoppingRepository.class) {
-            if (sharedRepository == null) {
-                sharedRepository = new SharedRepository();
-            }
-            return sharedRepository;
-        }
+        return AppContainer.getInstance().getSharedRepository();
     }
 
     public void initialize(Context context) {

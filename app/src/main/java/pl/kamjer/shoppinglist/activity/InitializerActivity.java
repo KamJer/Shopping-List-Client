@@ -86,7 +86,7 @@ public class InitializerActivity extends GenericActivity {
                         if (response.isSuccessful() && response.body() != null) {
                             TokenDto token = response.body();
                             if (token.getRefreshToken() != null && token.getAccessToken() != null) {
-                                user.setPassword(token.getRefreshToken());
+                                user.setRefreshToken(token.getRefreshToken());
                                 user.setAccessToken(token.getAccessToken());
                                 logUserInAndInitialize(user);
                                 actOnSuccessOrOffline(user);

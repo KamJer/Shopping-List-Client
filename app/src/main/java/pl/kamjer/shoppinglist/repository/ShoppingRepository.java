@@ -35,6 +35,7 @@ import pl.kamjer.shoppinglist.database.ShoppingItemDao;
 import pl.kamjer.shoppinglist.database.UserDao;
 import pl.kamjer.shoppinglist.database.UtilDao;
 import pl.kamjer.shoppinglist.database.threadfactory.ShoppingListDataBaseThreadFactory;
+import pl.kamjer.shoppinglist.di.AppContainer;
 import pl.kamjer.shoppinglist.model.dto.AllDto;
 import pl.kamjer.shoppinglist.model.dto.AmountTypeDto;
 import pl.kamjer.shoppinglist.model.dto.CategoryDto;
@@ -66,11 +67,6 @@ public class ShoppingRepository {
      * Number of threads to use for database operations.
      */
     public static final int NUMBER_OF_THREADS = 10;
-
-    /**
-     * Singleton instance of ShoppingRepository.
-     */
-    private static ShoppingRepository shoppingRepository;
 
     /**
      * DAO for shopping items.
@@ -123,16 +119,7 @@ public class ShoppingRepository {
      * @return The singleton instance
      */
     public static ShoppingRepository getShoppingRepository() {
-        ShoppingRepository result = shoppingRepository;
-        if (result != null) {
-            return result;
-        }
-        synchronized (ShoppingRepository.class) {
-            if (shoppingRepository == null) {
-                shoppingRepository = new ShoppingRepository(new MutableLiveData<>());
-            }
-            return shoppingRepository;
-        }
+        return AppContainer.getInstance().getShoppingRepository();
     }
 
     /**
@@ -145,6 +132,9 @@ public class ShoppingRepository {
      * @throws InvalidAlgorithmParameterException if the algorithm parameters are invalid
      */
     public void initialize(Context appContext, ShoppingServiceRepository shoppingServiceRepository) throws NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
+        if (executorService != null) {
+            return;
+        }
         System.loadLibrary("sqlcipher");
 
         SqlCipherKeyManager sqlCipherKeyManager = new SqlCipherKeyManager(SharedRepository.getSharedRepository().getSharedPref());
@@ -167,7 +157,7 @@ public class ShoppingRepository {
         ShoppingDatabase shoppingDatabase = Room.databaseBuilder(appContext,
                         ShoppingDatabase.class,
                         ShoppingDatabase.DATABASE_NAME)
-                .addMigrations(ShoppingDatabase.MIGRATION_1_2)
+                .addMigrations(ShoppingDatabase.MIGRATION_1_2, ShoppingDatabase.MIGRATION_2_3)
                 .openHelperFactory(factory)
                 .build();
         shoppingItemDao = shoppingDatabase.getShoppingItemDao();
@@ -548,7 +538,7 @@ public class ShoppingRepository {
     }
 
     public void updateRefreshToken(User user) {
-        executorService.execute(() -> userDao.updateUserRefreshToken(user.getUserName(), user.getPassword()));
+        executorService.execute(() -> userDao.updateUserRefreshToken(user.getUserName(), user.getRefreshToken()));
     }
 
     /**

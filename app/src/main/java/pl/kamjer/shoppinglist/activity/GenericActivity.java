@@ -32,9 +32,9 @@ public class GenericActivity extends AppCompatActivity {
      */
     protected OnFailureAction connectionFailedAction =
             (t) -> {
-                String tMassage = Optional.ofNullable(t).map(Throwable::getMessage).orElse(getString(R.string.could_not_find_reason_error_massage));
-                log.log(Level.WARNING, tMassage);
-                createToast(tMassage);
+                String tMessage = Optional.ofNullable(t).map(Throwable::getMessage).orElse(getString(R.string.could_not_find_reason_error_massage));
+                log.log(Level.WARNING, tMessage);
+                createToast(tMessage);
             };
 
     /**

@@ -29,7 +29,7 @@ public class JwtTokenInterceptor implements Interceptor {
             throw new IOException("JWT token is missing");
         }
         String token = "";
-        if (chain.request().url().toString().contains("/refresh")) token = user.getPassword();
+        if (chain.request().url().toString().contains("/refresh")) token = user.getRefreshToken();
         else token = user.getAccessToken();
 
         String bearerAuth = "Bearer " + token;

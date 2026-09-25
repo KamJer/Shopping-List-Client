@@ -15,4 +15,5 @@
 local.properties
 
 # Local reports
-raport.md
+fix_plan.md
+raport*.md

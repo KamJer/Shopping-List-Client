@@ -24,7 +24,7 @@ import pl.kamjer.shoppinglist.util.funcinterface.UpdateShoppingItemActonCheckBox
 @Builder
 public class ShoppingItemRecyclerViewAdapter extends RecyclerView.Adapter<ShoppingItemViewHolder>{
 
-    private boolean expended;
+    private boolean expanded;
     private final List<ShoppingItemWithAmountTypeAndCategory> shoppingItemWithAmountTypeAndCategories;
     private final UpdateShoppingItemActonCheckBox checkBoxListener;
     private final ModifyShoppingItemAction deleteShoppingItemAction;
@@ -45,6 +45,6 @@ public class ShoppingItemRecyclerViewAdapter extends RecyclerView.Adapter<Shoppi
 
     @Override
     public int getItemCount() {
-        return expended ? shoppingItemWithAmountTypeAndCategories.size(): 0;
+        return expanded ? shoppingItemWithAmountTypeAndCategories.size(): 0;
     }
 }
