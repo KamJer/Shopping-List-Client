@@ -99,11 +99,6 @@ public class ShoppingRepository {
     private final MutableLiveData<User> userLiveData;
 
     /**
-     * Flag for testing user loading.
-     */
-    private boolean userTest = true;
-
-    /**
      * Executor service for background database operations.
      */
     @Setter
@@ -180,23 +175,16 @@ public class ShoppingRepository {
     public MutableLiveData<User> loadUser(@NonNull String userName) {
 //        loading user data from database based on what was passed from caller
         if (userLiveData.getValue() == null || !userName.equals(userLiveData.getValue().getUserName())) {
-            LiveData<User> userRoomLifeData = userDao.findUserByUserName(userName);
-//        creating observer, if found user is the same as one logged (saved in userLifeData) don't load user from database,
-//        if new user was passed set new user to be logged
+            LiveData<User> userRoomLiveData = userDao.findUserByUserName(userName);
             Observer<User> userObserver = new Observer<>() {
                 @Override
                 public void onChanged(User user) {
-                    if (user != null || userLiveData.getValue() != null) {
-                        userTest = true;
-                    }
-                    if (userTest) {
-                        setLoggedUser(user);
-                        userTest = false;
-                    }
-                    userRoomLifeData.removeObserver(this);
+                    userRoomLiveData.removeObserver(this);
+//                notify observers also when no user is saved - the initializer can then open the login screen
+                    userLiveData.postValue(user);
                 }
             };
-            userRoomLifeData.observeForever(userObserver);
+            userRoomLiveData.observeForever(userObserver);
         }
         return userLiveData;
     }

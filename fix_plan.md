@@ -225,3 +225,15 @@ Krok 1: Dodac lazy loading dla rzadko uzywanych danych
 - Usunięto tymczasową `MIGRATION_3_2` — aplikacja docelowo działa na v3, więc migracja w dół nie jest potrzebna.
 - Zachowano poprawki WS: `WebSocketSessionStarter`, synchroniczny stan w `WebSocket`, null-guardy w `MessageBroker` i single-flight refresh tokenu.
 - Weryfikacja: `.\gradlew.bat testDebugUnitTest --offline` (JDK 21) → `BUILD SUCCESSFUL` ✅ 2026-11-19.
+
+---
+
+## Poprawka — brak zapisanego użytkownika blokował start ✅ 2026-11-19 — sesja bieżąca
+
+**Problem:** po scaleniu aplikacja zatrzymywała się na etykiecie „Inicjalizowanie bazy danych”, gdy w `SharedPreferences` nie było nazwy użytkownika (świeża instalacja / po `sessionExpired()`). `userLiveData` pozostawało `null`, a zmiana w `setUserLiveDataObserver()` (wywołanie obserwatora tylko dla wartości nie-null) sprawiała, że `InitializerActivity` nie dostawało zdarzenia i nie otwierało ekranu logowania.
+
+**Wykonane ✅ 2026-11-19 — sesja bieżąca:**
+- `ShoppingRepository.loadUser()`: zamiast `userTest` i `setLoggedUser()` używane jest bezpośrednie `userLiveData.postValue(user)` po zakończeniu zapytania Room — obserwator dostaje również `null`, co oznacza „brak użytkownika, przejdź do logowania”.
+- Usunięto pole `userTest` oraz związany z nim warunek.
+- `setUserLiveDataObserver()` nadal wywołuje obserwatora tylko raz dla już załadowanego użytkownika, więc nie ma podwójnego startu WS przy odtworzeniu activity.
+- Weryfikacja: `testDebugUnitTest --offline` na JDK 21 w kopii projektu poza Nextcloud → `BUILD SUCCESSFUL` ✅ 2026-11-19.
