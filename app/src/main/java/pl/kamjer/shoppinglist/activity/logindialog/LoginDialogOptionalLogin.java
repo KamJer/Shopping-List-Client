@@ -28,10 +28,10 @@ import pl.kamjer.shoppinglist.activity.shoppinglistactiviti.ShoppingListActivity
 import pl.kamjer.shoppinglist.di.AppContainer;
 import pl.kamjer.shoppinglist.model.dto.TokenDto;
 import pl.kamjer.shoppinglist.model.user.User;
-import pl.kamjer.shoppinglist.repository.SharedRepository;
 import pl.kamjer.shoppinglist.repository.ShoppingRepository;
 import pl.kamjer.shoppinglist.repository.ShoppingServiceRepository;
 import pl.kamjer.shoppinglist.util.funcinterface.DeleteUserAction;
+import pl.kamjer.shoppinglist.util.loadManager.WebSocketSessionStarter;
 import pl.kamjer.shoppinglist.util.validation.UserValidator;
 import pl.kamjer.shoppinglist.viewmodel.LoginDialogViewModel;
 import retrofit2.Call;
@@ -110,6 +110,9 @@ public class LoginDialogOptionalLogin extends GenericActivity {
     protected void logUserInAndInitialize(User user) {
         loginDialogViewModel.insertUser(user);
         ShoppingServiceRepository.getShoppingServiceRepository().reInitializeWithUser(user);
+        WebSocketSessionStarter.start(getApplicationContext(), user,
+                (webSocket, message) -> createToast(message),
+                (webSocket, throwable, response) -> createToast(throwable.getMessage()));
         startShoppingListActivity();
     }
 

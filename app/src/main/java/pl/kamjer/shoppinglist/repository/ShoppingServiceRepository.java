@@ -307,7 +307,9 @@ public class ShoppingServiceRepository {
     }
 
     public void reconnectWebsocket() {
-        webSocket.connect(okHttpClientShopping);
+        if (webSocket != null) {
+            webSocket.connect(okHttpClientShopping);
+        }
     }
 
     private void reconnectWebsocketWithNewToken() {

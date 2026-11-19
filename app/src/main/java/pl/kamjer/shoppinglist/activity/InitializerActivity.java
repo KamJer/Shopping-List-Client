@@ -20,6 +20,7 @@ import pl.kamjer.shoppinglist.activity.shoppinglistactiviti.ShoppingListActivity
 import pl.kamjer.shoppinglist.model.dto.TokenDto;
 import pl.kamjer.shoppinglist.model.user.User;
 import pl.kamjer.shoppinglist.repository.ShoppingServiceRepository;
+import pl.kamjer.shoppinglist.util.loadManager.WebSocketSessionStarter;
 import pl.kamjer.shoppinglist.viewmodel.InitializerViewModel;
 import retrofit2.Call;
 import retrofit2.Callback;
@@ -111,13 +112,6 @@ public class InitializerActivity extends GenericActivity {
                         actOnSuccessOrOffline(user);
                     }
                 });
-
-                // Initialize WebSocket connection with user
-                initializerViewModel.initializeOnMessageAction(user,
-                        (webSocket, object) ->
-                                createToast(object),
-                        (webSocket, t, response) ->
-                                createToast(t.getMessage()));
             } else {
                 // Force user to log in if no user data exists
                 startLogDialog();
@@ -155,8 +149,9 @@ public class InitializerActivity extends GenericActivity {
     }
 
     protected void logUserInAndInitialize(User user) {
-        initializeWebsocketConnection(user);
-        initializerViewModel.synchronizeData(user);
+        WebSocketSessionStarter.start(getApplicationContext(), user,
+                (webSocket, message) -> createToast(message),
+                (webSocket, throwable, response) -> createToast(throwable.getMessage()));
         initializerViewModel.updateRefreshToken(user);
     }
 
@@ -166,9 +161,5 @@ public class InitializerActivity extends GenericActivity {
 
     protected void initializeUserConnection(User user) {
         ShoppingServiceRepository.getShoppingServiceRepository().reInitializeWithUser(user);
-    }
-
-    protected void initializeWebsocketConnection(User user) {
-        initializerViewModel.initializeWebsocketConnection(this.getApplicationContext(), user);
     }
 }

@@ -4,6 +4,7 @@ import androidx.lifecycle.MutableLiveData;
 
 import com.google.gson.Gson;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Optional;
 
@@ -42,15 +43,16 @@ public class MessageBroker {
     }
 
     private void handleMessage(okhttp3.WebSocket webSocket, Message message) {
-        Optional.ofNullable(subscribeMessages).ifPresent(subscribeMessages -> {
-            SubscribeMessage subscribeMessage = subscribeMessages.get(message.getHeaders().get(Header.DEST));
-            if (subscribeMessage == null) {
+        Optional.ofNullable(subscribeMessages).ifPresent(subscriptions -> {
+            SubscribeMessage subscription = subscriptions.get(message.getHeaders().get(Header.DEST));
+            if (subscription == null) {
                 log.warning("No subscription for destination: " + message.getHeaders().get(Header.DEST));
                 return;
             }
-            Gson gson = onMessageHolder.getGsonForSubs(subscribeMessage.getSubscribeUrl());
+            Gson gson = onMessageHolder.getGsonForSubs(subscription.getSubscribeUrl());
             String messageBody = message.getHeaders().get(Header.BODY);
-            onMessageHolder.getOnMessageAction(subscribeMessage.getSubscribeUrl()).action(webSocket, gson.fromJson(messageBody, subscribeMessage.getType()));
+            Optional.ofNullable(onMessageHolder.getOnMessageAction(subscription.getSubscribeUrl()))
+                    .ifPresent(action -> action.action(webSocket, gson.fromJson(messageBody, subscription.getType())));
         });
     }
 
@@ -64,19 +66,22 @@ public class MessageBroker {
         if (LOG_MESSAGES) {
             log.warning(message.jsonyfy());
         }
-        Optional.ofNullable(subscribeMessages).ifPresent(subscribeMessages -> subscribeMessages.forEach((s, subscribeMessage) -> {
-            subscribeMessage.setSend(false);
-            subscribeMessage.setUnsubscribed(true);
-        }));
-        Optional.ofNullable(onMessageHolder.getOnErrorAction()).ifPresent(stringOnMessageAction -> stringOnMessageAction.action(webSocket, message.getHeaders().get(Header.BODY)));
+        resetSubscriptions();
+        Optional.ofNullable(onMessageHolder.getOnErrorAction())
+                .ifPresent(action -> action.action(webSocket, message.getHeaders().get(Header.BODY)));
     }
 
     public void handleFailure(okhttp3.WebSocket webSocket, Throwable t, Response response) {
-        Optional.ofNullable(subscribeMessages).ifPresent(subscribeMessages -> subscribeMessages.forEach((s, subscribeMessage) -> {
-            subscribeMessage.setSend(false);
-            subscribeMessage.setUnsubscribed(true);
-        }));
+        resetSubscriptions();
         connectedLiveData.postValue(null);
+    }
+
+    private void resetSubscriptions() {
+        Optional.ofNullable(subscribeMessages).ifPresent(subscriptions ->
+                new ArrayList<>(subscriptions.values()).forEach(subscription -> {
+                    subscription.setSend(false);
+                    subscription.setUnsubscribed(true);
+                }));
     }
 
     public void handleClosing(okhttp3.WebSocket webSocket, int code, String response) {

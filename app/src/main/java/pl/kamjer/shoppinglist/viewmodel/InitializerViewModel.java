@@ -21,9 +21,6 @@ import pl.kamjer.shoppinglist.repository.SharedRepository;
 import pl.kamjer.shoppinglist.repository.ShoppingRepository;
 import pl.kamjer.shoppinglist.repository.ShoppingServiceRepository;
 import pl.kamjer.shoppinglist.util.exception.handler.ShoppingListExceptionHandler;
-import pl.kamjer.shoppinglist.util.loadManager.ServerMessageCoordinator;
-import pl.kamjer.shoppinglist.websocketconnect.funcIntarface.OnFailureAction;
-import pl.kamjer.shoppinglist.websocketconnect.funcIntarface.OnMessageAction;
 import retrofit2.Callback;
 import retrofit2.Response;
 
@@ -96,7 +93,10 @@ public class InitializerViewModel extends CustomViewModel {
      */
     public void setUserLiveDataObserver(Observer<User> observer) {
         userLiveData.observeForever(observer);
-        userLiveData.postValue(userLiveData.getValue());
+        User currentUser = userLiveData.getValue();
+        if (currentUser != null) {
+            observer.onChanged(currentUser);
+        }
     }
 
     /**
@@ -123,19 +123,6 @@ public class InitializerViewModel extends CustomViewModel {
     public void logUserOff(User user) {
         shoppingRepository.setLoggedUser(null);
         shoppingRepository.deleteUser(user);
-    }
-
-    /**
-     * Initializes WebSocket message handling for the specified user
-     * @param user The user for whom to register WebSocket message handling
-     * @param onErrorAction Action to perform when an error occurs during message handling
-     * @param failure Action to perform when a failure occurs during connection
-     */
-    public void initializeOnMessageAction(User user,
-                                          OnMessageAction<String> onErrorAction,
-                                          OnFailureAction failure) {
-        ServerMessageCoordinator serverMessageCoordinator = new ServerMessageCoordinator(shoppingRepository, shoppingServiceRepository);
-        serverMessageCoordinator.register(user, onErrorAction, failure);
     }
 
     /**
@@ -193,9 +180,5 @@ public class InitializerViewModel extends CustomViewModel {
 
     public void updateRefreshToken(User user) {
         shoppingRepository.updateRefreshToken(user);
-    }
-
-    public void initializeWebsocketConnection(Context context, User user) {
-        shoppingServiceRepository.initializeWebSocket(context, user);
     }
 }

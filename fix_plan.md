@@ -1,0 +1,227 @@
+# Plan napraw - ShoppingList (Android)
+
+**Data utworzenia:** 2026-09-23
+**Stack:** Java 17, Gradle, Room + SQLCipher, OkHttp 3 (WebSocket), Retrofit
+
+---
+
+## PRIORYTET 1: Bezpieczenstwo (KRYTYCZNE)
+
+### 1.1. Token w Authorization header zamiast query param ✅ 2026-10-10
+
+**Problem:** Token w URL WebSocket (`/ws?token=...`) pojawia sie w logach sieciowych, server logs.
+**Lokalizacja:** `repository/ShoppingServiceRepository.java:197, 257`
+
+**Kontekst:** OkHttp `okhttp3.WebSocket` obsluguje custom headers przez `requestBuilder.header(key, value)` — ale obecny kod jawnie usuwa `Authorization` header z komentarzem "server ignores it". Po zmianie backendu mozna przeslac token w naglowku lub w CONNECT message.
+
+**Plan:**
+
+Krok 1: Usunac token z URL WebSocket
+- `ShoppingServiceRepository.java:197` — usunac `+ "/ws?token=" + user.getAccessToken()`
+- `ShoppingServiceRepository.java:257` — usunac `.setQueryParameter("token", newAccessToken)`
+- URL: `WEBSOCKET_BASE_URL + shoppingListDomain + "/ws"`
+
+Krok 2: Przekazac token w CONNECT message
+- Projekt juz uzywa wlasnego protokolu na null-bytes z message broker
+- CONNECT message jest juz wysylany — wystarczy dodac `Authorization` header do message headers
+- `WebSocket.java` — method `sendConnect()` powinna wysylac token w naglowku
+- Lub: dodac token jako pole w CONNECT payload JSON
+
+Krok 3: Zaktualizowac TokenAuthenticator
+- `TokenAuthenticator.java:79-90` — usunac `.removeHeader("Authorization")`
+- Usunac `.setQueryParameter("token", newAccessToken)` — token przesylany w message
+
+Krok 4: Usunac comment z TokenAuthenticator
+- Obecny komentarz: "the token is passed only via the 'token' query parameter, the server ignores the Authorization header, so it is removed from the request"
+- Zmienic na dokumentacje nowego sposobu
+
+**Testy do napisania:** ✅ 2026-10-10
+- ~~Manual test: polaczenie WS bez token w URL, z token w CONNECT message~~ ✅
+- ~~Unit test: `ShoppingServiceRepository.initializeWebSocket()` — URL bez token~~ ✅
+
+**Zrealizowane ✅ 2026-10-10 — session opencode:**
+- `ShoppingServiceRepository` (initializeWebSocket, reconnectWebsocketWithNewToken) — URL WebSocket bez `?token=`, czyli `/ws`. Token trafia przez `Authorization: Bearer` dodawany przez `JwtTokenInterceptor` (klient `okHttpClientShopping`).
+- `TokenAuthenticator` — po 401 na handshake WS odswieza token i ustawia nowy `Authorization` header, zamiast usuwac header i wstrzykiwac query param. Usunieto galez i import `HttpUrl`.
+- Token NIE jest przenoszony do wiadomosci CONNECT (zgodnie z decyzja w AGENTS.md — Android uzywa headera).
+- Wymaga backendu z `ShoppingListService` 1.1 (akceptuje oba kanały) — wdrazac backend najpierw.
+
+---
+
+### 1.2. JWT w User.password polu
+
+**Problem:** `User` entity ma pole `password` ktore przechowywac ma access token — myli dane uwierzytelniajace z tokenem.
+**Lokalizacja:** `model/user/User.java` (pole `password`)
+
+**Plan:**
+
+Krok 1: Zmienic nazwe pola
+- `User.java` — zmienic `String password` na `String accessToken`
+- Aktualizowac wszystkie referencje (getter/setter)
+- Dodac migration Room jesoli pole jest w database schema
+
+Krok 2: Usunac niejasne uzycie password pola
+- Sprawdzic gdzie `user.password` jest uzywane jako access token
+
+---
+
+### 1.3. Memory leak — NetworkReceiver nieodrejestrowany ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc
+
+**Problem:** `NetworkReceiver` rejestrowany w `InitializerActivity` ale nigdzie nieodrejestrwany — leak pamieci.
+**Lokalizacja:** `activity/InitializerActivity.java`
+
+**Zrealizowane ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc:**
+- `NetworkReceiver.register()` zwraca `NetworkCallback`, dodano `NetworkReceiver.unregister()`.
+- `ShoppingServiceRepository.initializeWebSocket()` odrejestruje poprzedni callback przed rejestracją nowego.
+
+**Plan:**
+
+Krok 1: Zarejestrowac unregister w `onDestroy()` lub `onStop()`
+- `InitializerActivity.java` — dodac `unregisterReceiver(networkReceiver)`
+- Lub: przeniesc receiver do Application class z proper lifecycle management
+
+---
+
+### 1.4. WebSocket niezainicjalizowany po logowaniu / starcie offline — pierwsza wiadomość ginie ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc
+
+**Problem:** `webSocket` był tworzony tylko w `InitializerActivity`. Po zalogowaniu (`LoginDialogOptionalLogin`), przy starcie offline i po `sessionExpired()` użytkownik wchodził do listy bez WS — pierwsza operacja kończyła się `NullPointerException` (komunikat „Attempt to invoke virtual method ... WebSocket.connect(...)").
+
+**Zrealizowane ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc:**
+- Dodano `WebSocketSessionStarter.start()` — jedno miejsce rejestrujące obsługę wiadomości, otwierające WS i wysyłające pierwszą synchronizację.
+- `InitializerActivity.logUserInAndInitialize()` i `LoginDialogOptionalLogin.logUserInAndInitialize()` używają startera; usunięto zbędne metody proxy z `InitializerViewModel`.
+- `InitializerViewModel.setUserLiveDataObserver()` nie wysyła już `null` do obserwatora (`postValue(getValue())`) — to mogło wymusić ekran logowania mimo istniejącego użytkownika i podwójnie zainicjalizować sesję.
+- `ShoppingServiceRepository.initializeWebSocket()` zamyka stary socket przy zmianie użytkownika; `reconnectWebsocket()` ma null-guard; handler `ERROR` ma null-guard.
+
+---
+
+## PRIORYTET 2: Jakosc kodu
+
+### 2.1. O(n^2) lookup w ShoppingServiceRepository
+
+**Problem:** `findItemById()` iteruje przez WSZYSTKIE kategorie i przedmioty — O(n^2).
+**Lokalizacja:** `repository/ShoppingServiceRepository.java`
+
+**Plan:**
+
+Krok 1: Stworzyc HashMap dla fast lookup
+- `Map<Long, Category> categoryMap`
+- `Map<Long, ShoppingItem> itemMap`
+- Aktualizowac przy kazdej zmianie stanu
+
+Krok 2: Zmienic `findItemById()` na O(1) lookup
+
+### 2.2. Filter w onBindViewHolder
+
+**Problem:** Logika filtrowania (sendToBought/deleted) w `onBindViewHolder` — powinna byc w ViewModel/Repository.
+**Lokalizacja:** Adapter shopping list
+
+**Plan:**
+
+Krok 1: Przeniesc filtrowanie do Repository/ViewModel
+- Dodac `getVisibleItems()` w repository
+- Adapter tylko mapuje dane na UI
+
+### 2.3. Manual DI zamiast Hilt/Dagger
+
+**Problem:** Reczne tworzenie zaleznosci (Repository, Service, ViewModel) — trudne do testowania.
+**Lokalizacja:** `activity/InitializerActivity.java`, `activity/logindialog/LoginDialogOptionalLogin.java`
+
+**Plan:**
+
+Krok 1 (dlugoterminowy): Dodac Hilt/Dagger
+- Zmienic manual DI na `@Inject` + `@HiltAndroidApp`
+- Dodac `@AndroidEntryPoint` do Activities/ViewModels
+
+Krok 2 (kratkoterminowy): Stworzyc `AppContainer` class
+- Singleton z wszystkimi singleton-beans
+- Łatwiej testowac i maintainowac
+
+---
+
+### 2.4. Wyścigi w WebSocket — gubienie pierwszej ramki i duplikaty połączeń ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc
+
+**Problem:** `connect()` opierał się na asynchronicznym `LiveData` (po `disconnect()` stara wartość blokowała reconnect), rejestrował obserwatory przy każdym wywołaniu, a kolejka `LinkedList` w `LiveData` była mutowana z wątka DB i czytana z main thread.
+
+**Zrealizowane ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc:**
+- `WebSocket`: stan połączenia (`connected`, `sessionId`) synchroniczny z `volatile`; `connecting` zapobiega otwarciu dwóch socketów; obserwatory rejestrowane raz.
+- Kolejka to `ConcurrentLinkedQueue`; usunięto `messageQueueLiveData` i zduplikowaną logikę flushu — wiadomości są wysyłane od razu gdy socket jest otwarty, otherwise buforowane i wysyłane po `CONNECTED` z właściwym `ID`.
+- `MessageBroker.handleMessage()` sprawdza, czy temat ma subskrypcję i handler (brak NPE „Attempt to invoke virtual method ... SubscribeMessage"), a iteracja po subskrypcjach jest na kopii.
+
+### 2.5. Podwójny refresh tokenu — wylogowanie użytkownika ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc
+
+**Problem:** `TokenAuthenticator` i `refreshAndReconnect()` odświeżały ten sam jednorazowy refresh token równolegle; serwer wykrywał reuse i odwoływał wszystkie tokeny (`revokeAllForUser`).
+
+**Zrealizowane ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc:**
+- Jedna zsynchronizowana metoda `ShoppingServiceRepository.refreshTokensSync()` — używana zarówno przez `TokenAuthenticator`, jak i przez ścieżkę WS i retry dla przepisów (`refreshAsync`).
+- Usunięto zbędne callbacki w `TokenAuthenticator` (`onTokenRefreshed`, `onRefreshTokenPersisted`, `onRefreshFailed`); token odczytywany jest z jednego źródła.
+
+---
+
+## PRIORYTET 3: Testy
+
+### 3.1. Testy Repository
+
+**Plan:**
+- `ShoppingServiceRepositoryTest.java` — initializeWebSocket, refreshAndReconnect, CRUD operations
+- `TokenAuthenticatorTest.java` — 401/403 handling, token refresh flow
+
+### 3.2. Testy ViewModel
+
+**Plan:**
+- `InitializerViewModelTest.java` — login flow, token validation
+- `LoginDialogViewModelTest.java` — validation, error handling
+
+### 3.3. Testy Model
+
+**Plan:**
+- `UserTest.java` — token management, serialization
+
+### 3.4. Testy poprawek WS i odświeżania tokenu ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc
+
+**Zrealizowane ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc:**
+- `TokenAuthenticatorTest.java` — retry z nowym access tokenem, brak refreshu endpointu `/refresh`, brak retry gdy refresh zwrócił null, limit 2 prób.
+- `MessageBrokerTest.java` — dostarczenie na zapisany temat, ignorowanie nieznanego tematu, brak NPE gdy nie ma handlera (również dla `ERROR`).
+- `WebSocketTest.java` — buforowanie wiadomości przed nawiązaniem połączenia.
+- `./gradlew testDebugUnitTest --offline` (JDK 21) — 9 testów, `BUILD SUCCESSFUL`. Nie dodawano nowych zależności (YAGNI).
+
+---
+
+## PRIORYTET 4: Wydajnosc
+
+### 4.1. Optimistic UI updates
+
+**Problem:** Stan aktualizowany natychmiast bez error handlingu WS send.
+**Lokalizacja:** `repository/ShoppingServiceRepository.java`
+
+**Plan:**
+
+Krok 1: Dodac optimistic update z rollback
+- Przed wyslaniem WS: dodac item lokalnie
+- Po sukcesie: potwierdzic update
+- Po bledzie: wycofac zmiany lokalne
+
+### 4.2. Lazy loading danych
+
+**Problem:** Wszystkie dane ladowane na start.
+**Lokalizacja:** `InitializerActivity.java`
+
+**Plan:**
+
+Krok 1: Dodac lazy loading dla rzadko uzywanych danych
+- Tags, categories, amount types — load on demand
+- Preload only essential data (categories, items)
+
+---
+
+## Uwaga środowiskowa — wersja bazy Room ✅ 2026-11-19 — sesja bieżąca
+
+~~**Problem:** `IllegalStateException: A migration from 3 to 2 was required but not found` przy starcie. Telefon miał bazę wersji 3 (build z brancha `feature/security-and-tests`), a build z `main` deklaruje `version = 2` i miał tylko `MIGRATION_1_2`. Room nie pozwala na downgrade bez jawnej migracji.~~
+
+~~**Wstępne obejście:** `MIGRATION_3_2` (`refresh_token` → `password`). Zastąpione przez docelowe scalenie z wersją v3.~~
+
+**Finalne rozwiązanie ✅ 2026-11-19 — sesja bieżąca:**
+- Scalono linię `feature/security-and-tests` z poprawkami WS z `main`.
+- `ShoppingDatabase.java`: `version = 3` oraz `MIGRATION_2_3` (`USER.password` → `USER.refresh_token`; przebudowa tabeli zamiast `RENAME COLUMN` ze względu na minSdk 26).
+- `ShoppingRepository.java`: `addMigrations(MIGRATION_1_2, MIGRATION_2_3)`.
+- Usunięto tymczasową `MIGRATION_3_2` — aplikacja docelowo działa na v3, więc migracja w dół nie jest potrzebna.
+- Zachowano poprawki WS: `WebSocketSessionStarter`, synchroniczny stan w `WebSocket`, null-guardy w `MessageBroker` i single-flight refresh tokenu.
+- Weryfikacja: `.\gradlew.bat testDebugUnitTest --offline` (JDK 21) → `BUILD SUCCESSFUL` ✅ 2026-11-19.
