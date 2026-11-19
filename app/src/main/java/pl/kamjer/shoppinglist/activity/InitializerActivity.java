@@ -73,7 +73,7 @@ public class InitializerActivity extends GenericActivity {
         initializertextView = findViewById(R.id.initializerLabel);
 
         // Set observer for the logged user
-        initializerViewModel.setUserLiveDataObserver(user -> {
+        initializerViewModel.setUserLiveDataObserver(this, user -> {
             // If connection already exists, disconnect it
             initializerViewModel.websocketDisconnect();
             initializerViewModel.setInitializerLabelLiveDataValue(getString(R.string.initializing_connection_to_server_label));
@@ -129,6 +129,7 @@ public class InitializerActivity extends GenericActivity {
     private void startLogDialog() {
         Intent loginDialogIntent = new Intent(this, LoginDialogForcedLogin.class);
         this.startActivity(loginDialogIntent);
+        this.finish();
     }
 
     /**
@@ -138,6 +139,7 @@ public class InitializerActivity extends GenericActivity {
     private void startShoppingListActivity() {
         Intent shoppingListActivity = new Intent(this, ShoppingListActivity.class);
         this.startActivity(shoppingListActivity);
+        this.finish();
     }
 
     /**

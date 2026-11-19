@@ -98,6 +98,10 @@ public class ShoppingRepository {
      */
     private final MutableLiveData<User> userLiveData;
 
+    private boolean userLoadCompleted;
+    private boolean userLoadInProgress;
+    private String requestedUserName;
+
     /**
      * Executor service for background database operations.
      */
@@ -173,19 +177,25 @@ public class ShoppingRepository {
      * @return LiveData containing the user data
      */
     public MutableLiveData<User> loadUser(@NonNull String userName) {
-//        loading user data from database based on what was passed from caller
-        if (userLiveData.getValue() == null || !userName.equals(userLiveData.getValue().getUserName())) {
-            LiveData<User> userRoomLiveData = userDao.findUserByUserName(userName);
-            Observer<User> userObserver = new Observer<>() {
-                @Override
-                public void onChanged(User user) {
-                    userRoomLiveData.removeObserver(this);
-//                notify observers also when no user is saved - the initializer can then open the login screen
-                    userLiveData.postValue(user);
-                }
-            };
-            userRoomLiveData.observeForever(userObserver);
+//        one query per session/user - posting null must not restart the query and re-notify every observer
+        if (userLoadInProgress || (userLoadCompleted && Objects.equals(requestedUserName, userName))) {
+            return userLiveData;
         }
+        userLoadInProgress = true;
+        requestedUserName = userName;
+
+        LiveData<User> userRoomLiveData = userDao.findUserByUserName(userName);
+        Observer<User> userObserver = new Observer<>() {
+            @Override
+            public void onChanged(User user) {
+                userRoomLiveData.removeObserver(this);
+                userLoadInProgress = false;
+                userLoadCompleted = true;
+//                notify observers also when no user is saved - the initializer can then open the login screen
+                userLiveData.postValue(user);
+            }
+        };
+        userRoomLiveData.observeForever(userObserver);
         return userLiveData;
     }
 
@@ -211,6 +221,8 @@ public class ShoppingRepository {
      * @param user The user to set as logged in
      */
     public void setLoggedUser(User user) {
+        requestedUserName = user == null ? "" : user.getUserName();
+        userLoadCompleted = true;
         if (!Objects.equals(userLiveData.getValue(), user)) {
             userLiveData.postValue(user);
         }

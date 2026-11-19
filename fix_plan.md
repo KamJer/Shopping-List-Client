@@ -237,3 +237,16 @@ Krok 1: Dodac lazy loading dla rzadko uzywanych danych
 - Usunięto pole `userTest` oraz związany z nim warunek.
 - `setUserLiveDataObserver()` nadal wywołuje obserwatora tylko raz dla już załadowanego użytkownika, więc nie ma podwójnego startu WS przy odtworzeniu activity.
 - Weryfikacja: `testDebugUnitTest --offline` na JDK 21 w kopii projektu poza Nextcloud → `BUILD SUCCESSFUL` ✅ 2026-11-19.
+
+---
+
+## Poprawka — pętla logowanie ↔ inicjalizator ✅ 2026-11-19 — sesja bieżąca
+
+**Problem:** po poprawce z `postValue(null)` każde ponowne wywołanie `ShoppingRepository.loadUser("")` odpalało nowe zapytanie Room i ponownie wysyłało `null`. Stary obserwator `InitializerActivity` był zarejestrowany przez `observeForever()` i nigdy zdejmowany, więc każdy taki `null` otwierał kolejne okno logowania — nieskończona pętla.
+
+**Wykonane ✅ 2026-11-19 — sesja bieżąca:**
+- `ShoppingRepository`: dodano `userLoadCompleted`, `userLoadInProgress` i `requestedUserName`; `loadUser()` wykonuje jedno zapytanie na sesję/użytkownika i nie powtarza `postValue(null)`.
+- `setLoggedUser()` aktualizuje te pola, żeby login/logout nie cofały stanu loadera.
+- `InitializerViewModel.setUserLiveDataObserver()` przyjmuje `LifecycleOwner` i używa `observe(owner, ...)` zamiast `observeForever()` — obserwator znika razem z activity.
+- `InitializerActivity` wywołuje `finish()` po przejściu do logowania i do listy zakupów, więc inicjalizator nie zostaje w back stacku.
+- Weryfikacja: `testDebugUnitTest --offline` na JDK 21 w kopii projektu poza Nextcloud → `BUILD SUCCESSFUL` ✅ 2026-11-19.

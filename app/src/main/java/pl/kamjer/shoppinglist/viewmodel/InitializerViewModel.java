@@ -88,15 +88,12 @@ public class InitializerViewModel extends CustomViewModel {
     }
 
     /**
-     * Adds an observer to the user live data to monitor user changes
+     * Adds a lifecycle-aware observer to the user live data.
+     * @param owner lifecycle owner that controls the observer
      * @param observer Observer that will be notified when user data changes
      */
-    public void setUserLiveDataObserver(Observer<User> observer) {
-        userLiveData.observeForever(observer);
-        User currentUser = userLiveData.getValue();
-        if (currentUser != null) {
-            observer.onChanged(currentUser);
-        }
+    public void setUserLiveDataObserver(LifecycleOwner owner, Observer<User> observer) {
+        userLiveData.observe(owner, observer);
     }
 
     /**
