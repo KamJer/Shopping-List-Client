@@ -68,9 +68,7 @@ public class LoginDialogOptionalLogin extends GenericActivity {
                 if (response.isSuccessful() && response.body() != null) {
                     TokenDto tokenDto = response.body();
                     if (tokenDto.getRefreshToken() != null && tokenDto.getAccessToken() != null) {
-                        user.setRefreshToken(tokenDto.getRefreshToken());
-                        user.setAccessToken(tokenDto.getAccessToken());
-                        logUserInAndInitialize(user);
+                        startSessionWithTokens(user, tokenDto);
                     } else {
                         actOnErrorLogin(response);
                     }
@@ -105,11 +103,66 @@ public class LoginDialogOptionalLogin extends GenericActivity {
 
     protected final DeleteUserAction deleteUserAction = user ->
             loginDialogViewModel.deleteUser(user);
-    protected final DeleteUserAction logUserAction = this::logUserInAndInitialize;
+    protected final DeleteUserAction logUserAction = this::logSavedUserIn;
+
+    /**
+     * Logowanie zapisanym użytkownikiem. Dane z Room nie zawierają access tokenu
+     * ({@code User.accessToken} ma adnotację {@code @Ignore}), więc przed uruchomieniem sesji
+     * trzeba odnowić tokeny przez {@code /user/refresh}. Bez tego interceptor odrzuca żądania
+     * komunikatem „JWT token is missing”.
+     */
+    protected void logSavedUserIn(User user) {
+        if (user.getRefreshToken() == null || user.getRefreshToken().isEmpty()) {
+            actOnExpiredSavedSession(user);
+            return;
+        }
+
+        // interceptor /user/refresh czyta refresh token z tego obiektu User
+        ShoppingServiceRepository.getShoppingServiceRepository().reInitializeWithUser(user);
+        loginDialogViewModel.refreshUser(new Callback<>() {
+            @Override
+            public void onResponse(@NonNull Call<TokenDto> call, @NonNull Response<TokenDto> response) {
+                runOnUiThread(() -> {
+                    if (response.isSuccessful() && response.body() != null) {
+                        TokenDto tokenDto = response.body();
+                        if (tokenDto.getAccessToken() != null && tokenDto.getRefreshToken() != null) {
+                            startSessionWithTokens(user, tokenDto);
+                        } else {
+                            actOnErrorLogin(response);
+                        }
+                    } else if (response.code() == 401 || response.code() == 403) {
+                        actOnExpiredSavedSession(user);
+                    } else {
+                        actOnErrorLogin(response);
+                    }
+                });
+            }
+
+            @Override
+            public void onFailure(@NonNull Call<TokenDto> call, @NonNull Throwable t) {
+                runOnUiThread(() -> createToast(t.getMessage()));
+            }
+        });
+    }
+
+    /** Ustawia tokeny, tworzy klientów z nowym access tokenem i uruchamia sesję. */
+    private void startSessionWithTokens(User user, TokenDto tokenDto) {
+        user.setAccessToken(tokenDto.getAccessToken());
+        user.setRefreshToken(tokenDto.getRefreshToken());
+        ShoppingServiceRepository.getShoppingServiceRepository().reInitializeWithUser(user);
+        logUserInAndInitialize(user);
+    }
+
+    /** Nie kasujemy konta z listy — użytkownik może podać hasło i zalogować się ponownie. */
+    private void actOnExpiredSavedSession(User user) {
+        createToast(getString(R.string.session_expired_message));
+        userNameEditText.setText(user.getUserName());
+    }
 
     protected void logUserInAndInitialize(User user) {
         loginDialogViewModel.insertUser(user);
-        ShoppingServiceRepository.getShoppingServiceRepository().reInitializeWithUser(user);
+        // insertUser() wstawia wiersz tylko gdy nie istnieje — świeży refresh token trzeba zapisać osobno
+        loginDialogViewModel.updateRefreshToken(user);
         WebSocketSessionStarter.start(getApplicationContext(), user,
                 (webSocket, message) -> createToast(message),
                 (webSocket, throwable, response) -> createToast(throwable.getMessage()));

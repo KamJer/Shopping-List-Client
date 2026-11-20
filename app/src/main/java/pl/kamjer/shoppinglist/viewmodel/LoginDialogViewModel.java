@@ -6,8 +6,10 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.viewmodel.ViewModelInitializer;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
 import pl.kamjer.shoppinglist.model.dto.TokenDto;
 import pl.kamjer.shoppinglist.model.user.User;
@@ -112,13 +114,22 @@ public class LoginDialogViewModel extends CustomViewModel {
     }
 
     /**
-     * Deletes a user from both shared preferences and the local database.
-     * This method should be called when a user wants to log out or delete their account.
+     * Logs the user out on the server (best-effort, fire-and-forget) and then removes the account
+     * from local storage. The logout request carries the refresh token as an explicit
+     * {@code refreshToken} cookie - Android stores the token in Room and has no CookieJar.
+     * Local removal happens regardless of the server response.
      *
      * @param user The user to be deleted
      */
     public void deleteUser(User user) {
-        sharedRepository.deleteUser();
+        shoppingServiceRepository.logoutUser(user);
+        // Only clear the single "active user" preference when the removed row is the active one.
+        // Deleting another saved account must not wipe the current session preference.
+        if (Objects.equals(sharedRepository.loadUser(), user.getUserName())) {
+            sharedRepository.deleteUser();
+            // stop WS/refresh for the deleted account without the side effects of sessionExpired()
+            shoppingServiceRepository.clearActiveSession();
+        }
         shoppingRepository.deleteUser(user);
     }
 
@@ -140,5 +151,36 @@ public class LoginDialogViewModel extends CustomViewModel {
      */
     public void loginUser(User user, Callback<TokenDto> callback) {
         shoppingServiceRepository.loginUser(user, callback);
+    }
+
+    /**
+     * Odświeża tokeny zapisanego użytkownika przez współdzielony, single-flight endpoint
+     * {@code /user/refresh}. Epoch guard odrzuca wynik, jeśli w międzyczasie zmieniła się sesja
+     * (np. użytkownik zalogował się ponownie hasłem).
+     */
+    public void refreshUser(Callback<TokenDto> callback) {
+        long epoch = shoppingServiceRepository.captureEpoch();
+        shoppingServiceRepository.refreshTokens().whenComplete((outcome, ignored) -> {
+            if (shoppingServiceRepository.captureEpoch() != epoch) {
+                return;
+            }
+            if (outcome.token != null) {
+                callback.onResponse(null, Response.success(outcome.token));
+            } else if (outcome.rejected) {
+                callback.onResponse(null, Response.error(outcome.code, null));
+            } else if (outcome.error != null) {
+                callback.onFailure(null, outcome.error);
+            } else {
+                callback.onFailure(null, new IOException("Token refresh failed, http code " + outcome.code));
+            }
+        });
+    }
+
+    /**
+     * Zapisuje świeży refresh token w bazie Room. {@code insertUser()} nie aktualizuje
+     * istniejącego wiersza, więc po każdym logowaniu/odświeżeniu trzeba wołać tę metodę jawnie.
+     */
+    public void updateRefreshToken(User user) {
+        shoppingRepository.updateRefreshToken(user);
     }
 }

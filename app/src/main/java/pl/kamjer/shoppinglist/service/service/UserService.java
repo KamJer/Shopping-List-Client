@@ -23,4 +23,11 @@ public interface UserService {
 
     @GET("/user/refresh")
     Call<TokenDto> refreshUser(@Header("Authorization") String token);
+
+    /**
+     * Logout reads the refresh token only from the {@code refreshToken} cookie on the server side.
+     * Android stores that token in Room and has no CookieJar, so the cookie is supplied explicitly.
+     */
+    @GET("/user/logout")
+    Call<Boolean> logoutUser(@Header("Cookie") String refreshTokenCookie);
 }

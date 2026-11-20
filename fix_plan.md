@@ -154,6 +154,21 @@ Krok 2 (kratkoterminowy): Stworzyc `AppContainer` class
 - Jedna zsynchronizowana metoda `ShoppingServiceRepository.refreshTokensSync()` — używana zarówno przez `TokenAuthenticator`, jak i przez ścieżkę WS i retry dla przepisów (`refreshAsync`).
 - Usunięto zbędne callbacki w `TokenAuthenticator` (`onTokenRefreshed`, `onRefreshTokenPersisted`, `onRefreshFailed`); token odczytywany jest z jednego źródła.
 
+### 2.6. Usuwanie użytkownika z listy wywołuje logout na serwerze ✅ 2026-11-20 — sesja ses_e0d52adaeffehzxo4UILCfoIJc
+
+**Problem:** `deleteUserButton` → `LoginDialogViewModel.deleteUser()` usuwał konto tylko z Room i preferences; serwer nie wiedział o wylogowaniu, więc refresh token pozostawał ważny. Dodatkowo `SharedRepository.deleteUser()` czyścił preferencję aktywnego użytkownika niezależnie od tego, który wiersz usunięto.
+
+**Uwaga:** backend `ShoppingSecService` udostępnia `GET /user/logout` (nie `POST`) i czyta refresh token **wyłącznie z ciasteczka `refreshToken`**. Android nie ma `CookieJar`, a w Debug używa `http://`, więc nie wysłałby ciasteczka `Secure` — dlatego nagłówek `Cookie` jest ustawiany ręcznie z wartości zapisanej w Room.
+
+**Zrealizowane ✅ 2026-11-20 — sesja ses_e0d52adaeffehzxo4UILCfoIJc:**
+
+- ~~Krok 1: Dodać `UserService.logoutUser(@Header("Cookie") String)` mapujący `GET /user/logout`.~~ ✅
+- ~~Krok 2: Dodać `ShoppingServiceRepository.logoutUser(User)` — fire-and-forget, wycisza błędy sieci, nie uzależnia usunięcia lokalnego od odpowiedzi.~~ ✅
+- ~~Krok 3: W `LoginDialogViewModel.deleteUser()` wywołać logout przed usunięciem, a preferencję aktywnego użytkownika czyścić tylko gdy usuwany wiersz jest aktywny; dodać `clearActiveSession()` zamiast używania `sessionExpired()` (bez toastu, nawigacji i podwójnego usuwania wiersza).~~ ✅
+- ~~Krok 4: Zweryfikować kompilację i testy jednostkowe, następnie przetestować na emulatorze usunięcie zapisanego użytkownika i sprawdzić w logach backendu brak błędów przy wywołaniu logoutu.~~ ✅
+
+**Weryfikacja:** `testDebugUnitTest assembleDebug --offline` na JDK 21 → `BUILD SUCCESSFUL` (33 testy, 0 failures/errors). Build w katalogu tymczasowym (`build-dir-init.gradle`) z powodu problemów Nextcloud z linkami w `app/build`. Emulator `emulator-5554`: usunięcie `qa_logout_20261120_001` z listy zapisanych kont → zniknięcie wiersza z UI, `userName` w preferences wyczyszczone, w bazie `refresh_token` dla tego użytkownika `total=1, revoked=1`. Logcat (`redact: true`) bez błędów. Po dodaniu `clearActiveSession()` powtórzono test dla `qa_logout_20261120_004`: zielony WS przed usunięciem `(0,255,0)`, po usunięciu brak toastu i brak wymuszonej nawigacji (`LoginDialogOptionalLogin`), `refresh_token total=1, revoked=1`, a w logu `ShoppingListService` pojawiło się `Session closing ... reason: finished`. Screenshoty: `qa_41_delete_logout.png`, `qa_42_delete_nonactive.png`, `qa_43_before_delete.png`, `qa_44_delete_final.png`.
+
 ---
 
 ## PRIORYTET 3: Testy
@@ -250,3 +265,24 @@ Krok 1: Dodac lazy loading dla rzadko uzywanych danych
 - `InitializerViewModel.setUserLiveDataObserver()` przyjmuje `LifecycleOwner` i używa `observe(owner, ...)` zamiast `observeForever()` — obserwator znika razem z activity.
 - `InitializerActivity` wywołuje `finish()` po przejściu do logowania i do listy zakupów, więc inicjalizator nie zostaje w back stacku.
 - Weryfikacja: `testDebugUnitTest --offline` na JDK 21 w kopii projektu poza Nextcloud → `BUILD SUCCESSFUL` ✅ 2026-11-19.
+
+---
+
+## Poprawka — logowanie zapisanym użytkownikiem: „JWT token is missing” ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc
+
+**Problem:** kliknięcie `logUserInButton` w liście zapisanych użytkowników przenosiło do `ShoppingListActivity` bez ważnego `accessToken`. `User.accessToken` ma adnotację `@Ignore`, więc z Room odczytywany jest tylko `refreshToken`; `JwtTokenInterceptor` odrzucał żądania komunikatem „JWT token is missing”, a wskaźnik WS pozostawał czerwony (TC-12 z raportu QA). Dodatkowo ścieżka logowania z dialogu nie zapisywała świeżego refresh tokenu, co powodowało usuwanie konta przy starcie aplikacji (TC-11).
+
+**Zrealizowane ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc:**
+
+- `LoginDialogViewModel`: dodano `refreshUser()` (single-flight `/user/refresh` z epoch guard) oraz `updateRefreshToken()`.
+- `LoginDialogOptionalLogin`: `logUserAction` wskazuje teraz na `logSavedUserIn()` — przed startem sesji odświeża tokeny zapisanego użytkownika; przy 401/403 pokazuje `session_expired_message` i pozostawia użytkownika na ekranie logowania (bez kasowania konta z listy).
+- Wspólna metoda `startSessionWithTokens()` ustawia tokeny i tworzy klientów z nowym access tokenem zarówno po logowaniu hasłem, jak i po odświeżeniu zapisanego użytkownika.
+- `logUserInAndInitialize()` zapisuje świeży refresh token w Room (`insertUser()` nie aktualizuje istniejącego wiersza) — naprawa utraty konta po restarcie.
+- Komunikaty z callbacku refreshu są przechodzone przez `runOnUiThread()`.
+
+**Weryfikacja ✅ 2026-11-19 — sesja ses_e0d52adaeffehzxo4UILCfoIJc:**
+
+- `JAVA_HOME=jdk-21 .\gradlew.bat testDebugUnitTest assembleDebug --offline` → `BUILD SUCCESSFUL` (9 testów bez zmian).
+- Instalacja `adb install -r` bez czyszczenia danych, emulator `emulator-5554` (Android 15/API 35).
+- Menu → `Logowanie` → `logUserInButton`: przejście do `ShoppingListActivity`, wskaźnik WS zielony `(0,255,0)`, brak toastu „JWT token is missing” (`qa_21`, `qa_22`, `qa_23`).
+- `force-stop` → `launch_app`: automatyczne zalogowanie, zielony WS i użytkownik nadal obecny w liście `Użytkownicy` (`qa_24`).

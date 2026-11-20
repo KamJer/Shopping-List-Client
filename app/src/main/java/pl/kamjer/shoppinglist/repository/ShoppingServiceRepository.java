@@ -306,6 +306,26 @@ public class ShoppingServiceRepository {
         webSocket.disconnect();
     }
 
+    /**
+     * Drops all in-memory state belonging to the currently active user after an explicit logout
+     * from the saved-account list. Unlike {@link #sessionExpired()} this does NOT delete the Room
+     * row, show a toast or navigate away - the caller owns those decisions.
+     */
+    public void clearActiveSession() {
+        synchronized (refreshLock) {
+            // invalidate in-flight refreshes and suppress their sessionExpired() callbacks
+            sessionEpoch++;
+            sessionExpiredHandled = true;
+        }
+        user = null;
+        tokenAuthenticator.setUser(null);
+        disconnect();
+        if (appContext != null) {
+            NetworkReceiver.unregister(appContext, registeredNetworkCallback);
+            registeredNetworkCallback = null;
+        }
+    }
+
     public void reconnectWebsocket() {
         if (webSocket != null) {
             webSocket.connect(okHttpClientShopping);
@@ -482,6 +502,30 @@ public class ShoppingServiceRepository {
     public void loginUser(User user, Callback<TokenDto> callback) {
         Call<TokenDto> call = userService.loginUser(ServiceUtil.userToUserDto(user));
         call.enqueue(callback);
+    }
+
+    /**
+     * Best-effort server-side logout for a saved user. The auth service reads the refresh token
+     * only from the {@code refreshToken} cookie, while Android keeps it in Room and has no
+     * CookieJar, so the cookie is set explicitly. The outcome is deliberately ignored: the caller
+     * removes the account locally regardless of network success ("fire and forget").
+     */
+    public void logoutUser(User user) {
+        if (userService == null || user.getRefreshToken() == null || user.getRefreshToken().isEmpty()) {
+            return;
+        }
+        String cookie = "refreshToken=" + user.getRefreshToken();
+        userService.logoutUser(cookie).enqueue(new Callback<>() {
+            @Override
+            public void onResponse(@NonNull Call<Boolean> call, @NonNull Response<Boolean> response) {
+                // Intentionally ignored - local removal must not depend on the server response.
+            }
+
+            @Override
+            public void onFailure(@NonNull Call<Boolean> call, @NonNull Throwable t) {
+                // Intentionally ignored - the refresh token is deleted from the device anyway.
+            }
+        });
     }
 
     /**
