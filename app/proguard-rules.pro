@@ -22,6 +22,18 @@
 
 # Gson/Retrofit serialize models and DTOs via reflection at runtime.
 -keep class pl.kamjer.shoppinglist.model.** { *; }
--keep enum pl.kamjer.shoppinglist.websocketconnect.message.** { *; }
+# WS protocol messages are (de)serialized by Gson — field names such as "command"
+# and "headers" must survive obfuscation or the server sees a null command.
+-keep class pl.kamjer.shoppinglist.websocketconnect.message.** { *; }
 -keep interface pl.kamjer.shoppinglist.service.service.** { *; }
 -keep class pl.kamjer.shoppinglist.gsonconverter.** { *; }
+
+# Retrofit resolves service methods through reflection and needs the generic signature
+# of Call<T>. Without Signature the release build sees a raw Call and crashes with
+# "Call return type must be parameterized as Call<Foo> or Call<? extends Foo>".
+-keepattributes Signature, InnerClasses, EnclosingMethod
+-keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, AnnotationDefault
+-keep interface retrofit2.Call { *; }
+-keepclassmembers,allowobfuscation interface * {
+    @retrofit2.http.* <methods>;
+}

@@ -385,3 +385,31 @@ qa_logout_20261120_004   1      1
 Dane testowe są syntetyczne. Hasła i tokeny nie zostały ujawnione; logi odczytano z redakcją.
 
 **Wniosek końcowy:** usuwanie konta z listy zapisanych użytkowników bezpiecznie kończy sesję po stronie serwera, zamyka połączenie WebSocket i nie zależy od dostępności sieci. Nie wywołuje już komunikatu ani navigacji charakterystycznej dla wygaśnięcia sesji. Dedykowana akcja `Wyloguj` bez usuwania konta pozostaje poza zakresem tej poprawki (TC-07 nadal **BLOCKED**).
+
+---
+
+## 12. Aneks — weryfikacja buildu release/minify na urządzeniu fizycznym (2026-11-20)
+
+### TC-19 — Logowanie w buildzie release (crash R8)
+
+- **Czynności:** zbudować `assembleRelease`, podpisać kluczem debug (poprzedni zainstalowany APK był podpisany tym samym kluczem), `adb install -r` na Redmi Note 8 Pro bez czyszczenia danych → otworzyć ekran logowania → wpisać dane testowe → tap `Zaloguj`.
+- **Oczekiwany wynik:** brak `FATAL EXCEPTION`, przejście do `ShoppingListActivity`, poprawne żądanie `POST /user/log`.
+- **Rzeczywisty wynik:** zgodny. Przed poprawką ten sam tap dawał `IllegalArgumentException: Unable to create call adapter for interface g3.c / Call return type must be parameterized...`. Po poprawce proces aplikacji pozostaje żywy, logcat bez `FATAL EXCEPTION`, focus = `ShoppingListActivity`, serwer auth odebrał żądanie logowania.
+- **Status:** **PASS**
+- **Screenshot:** `release_fix_01_launch.png` (ekran logowania przed tapem).
+- **Logcat:** czyszczony przed prób (`logcat -c`), odczyt filtrowany pod kątem `FATAL EXCEPTION|ShoppingListCrash|Call return type|Unable to create call adapter` → brak wpisów. Dane uwierzytelniające nie zostały ujawnione.
+- **Problem przed poprawką:** R8 obfuskował `retrofit2.Call` i usuwał parametryzację `Call<T>`; dodano reguły w `app/proguard-rules.pro`.
+- **Kroki odtworzenia:** zbudować release z oryginalnymi regułami ProGuard → zainstalować → tap `Zaloguj` na ekranie logowania.
+
+### TC-20 — Synchronizacja WebSocket w buildzie release
+
+- **Czynności:** po udanym logowaniu (TC-19) obserwować log produkcyjnego `shopping-list.service` i stan sesji WS.
+- **Oczekiwany wynik:** sesja WS pozostaje otwarta, wiadomości `MESSAGE` obsługiwane bez błędów, `/synchronizeData` połączony.
+- **Rzeczywisty wynik:** zgodny po drugiej poprawce. Przed nią: `New message from user: Jerzynki` → `NullPointerException: Cannot invoke Message$Command.ordinal() because getCommand() is null` → `Session closing`. Po poprawce: `New session connected`, wiele `New message from user` / `End of message processing`, `/synchronizeData connected: User Jerzynki`, brak `ERROR` i brak zamknięcia sesji.
+- **Status:** **PASS**
+- **Screenshot:** brak (weryfikacja po stronie serwera).
+- **Logcat:** `journalctl -u shopping-list.service` (produkcja, czytany przez SSH) — bez błędów od czasu instalacji poprawki.
+- **Problem przed poprawką:** R8 zmienił nazwy pól `Message.command → a`, `Message.headers → b`, więc Gson wysyłał `{"a":...}` i backend nie widział `command`. Dodano `-keep class pl.kamjer.shoppinglist.websocketconnect.message.** { *; }`.
+- **Kroki odtworzenia:** zbudować release bez tej reguły → zalogować się → obserwować logi serwera WS.
+
+**Wniosek z aneksu:** obie usterki były specyficzne dla buildu z minifikacją i nie występowały w debugu — co wyjaśnia, dlaczego weryfikacja na emulatorze (debug) była zielona, a na urządzeniu produkcyjnym pojawiał się crash. Poprawki dotyczą wyłącznie `app/proguard-rules.pro`. Finalny APK: SHA-256 `205BF86921C2815629A3A0455292212D929072AA8F80537783A97D463B05AA01`.

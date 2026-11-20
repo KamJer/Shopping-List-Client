@@ -286,3 +286,29 @@ Krok 1: Dodac lazy loading dla rzadko uzywanych danych
 - Instalacja `adb install -r` bez czyszczenia danych, emulator `emulator-5554` (Android 15/API 35).
 - Menu → `Logowanie` → `logUserInButton`: przejście do `ShoppingListActivity`, wskaźnik WS zielony `(0,255,0)`, brak toastu „JWT token is missing” (`qa_21`, `qa_22`, `qa_23`).
 - `force-stop` → `launch_app`: automatyczne zalogowanie, zielony WS i użytkownik nadal obecny w liście `Użytkownicy` (`qa_24`).
+
+---
+
+## Poprawka — crash w buildzie release/minify: R8 zrywa sygnatury Retrofit i nazwy pól Gson ✅ 2026-11-20
+
+**Problem:** na fizycznym urządzeniu (Redmi Note 8 Pro) wersja release crashowała przy logowaniu:
+`IllegalArgumentException: Unable to create call adapter for interface g3.c / Call return type must be parameterized as Call<Foo> or Call<? extends Foo>`.
+Build debug działał, bo `minifyEnabled = false`. Dodatkowo po usunięciu crasha WS łączył się, ale pierwsza wiadomość była odrzucana przez backend z `NullPointerException: Message.getCommand() is null` i sesja była zamykana.
+
+**Przyczyna (potwierdzona w DEX z release APK):**
+- R8 zrobił z `retrofit2.Call` klasę `g3.c` i usunął parametryzację z sygnatury — Retrofit widział surowy `Call` zamiast `Call<TokenDto>`.
+- R8 zmienił nazwy pól `pl.kamjer.shoppinglist.websocketconnect.message.Message`: `command → a`, `headers → b`. Gson serializował `{"a":...}`, więc backend nie widział pola `command`.
+
+**Zrealizowane ✅ 2026-11-20:**
+- `app/proguard-rules.pro`:
+  - `-keep interface retrofit2.Call { *; }` — zapobiega obfuskacji `Call` i zachowuje pełną sygnaturę `Call<T>` (zweryfikowane w `dexdump -a`: `Lretrofit2/Call<Lpl/kamjer/shoppinglist/model/dto/TokenDto;>;` dla `loginUser`).
+  - `-keepattributes Signature, InnerClasses, EnclosingMethod` oraz `-keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, AnnotationDefault`.
+  - `-keepclassmembers,allowobfuscation interface * { @retrofit2.http.* <methods>; }`.
+  - `-keep class pl.kamjer.shoppinglist.websocketconnect.message.** { *; }` — zachowuje nazwy pól protokołu WS (`command`, `headers`) i nazwy enumów `Command`/`Header`.
+
+**Weryfikacja ✅ 2026-11-20:**
+- `assembleRelease --offline` (JDK 21) → `BUILD SUCCESSFUL`; `dexdump -a` potwierdza sygnaturę `Call<TokenDto>` oraz pola `command`/`headers` w oryginalnych nazwach.
+- Podpisany build release (`debug.keystore`, bo poprzedni APK był podpisany kluczem debug) zainstalowany `adb install -r` na urządzeniu fizycznym bez czyszczenia danych.
+- Logowanie hasłem (użytkownik testowy) → przejście do `ShoppingListActivity`, brak `FATAL EXCEPTION` i brak `Call return type must be parameterized`.
+- Logi produkcyjnego `shopping-list.service`: nowa sesja WS, `/synchronizeData connected: User Jerzynki`, brak `Message.getCommand() is null` i brak zamykania sesji.
+- SHA-256 finalnego APK: `205BF86921C2815629A3A0455292212D929072AA8F80537783A97D463B05AA01`.
