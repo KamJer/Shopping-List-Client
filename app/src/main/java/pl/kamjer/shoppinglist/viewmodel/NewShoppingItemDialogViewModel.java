@@ -95,12 +95,14 @@ public class NewShoppingItemDialogViewModel extends CustomViewModel{
 
     /**
      * Inserts a new shopping item into the local database and synchronizes it with the server.
-     * This method performs a local insert operation and then sends the data to the server.
+     * When the item is merged into an existing one (same normalized name and amount type),
+     * the insert operation is skipped and a full synchronization runs instead, so the merged
+     * amount reaches the server right away.
      *
      * @param shoppingItem The shopping item to be inserted
      */
     public void insertShoppingItem(ShoppingItem shoppingItem) {
-        shoppingRepository.insertShoppingItem(getUserValue(), shoppingItem, () -> insertShoppingItemServer(shoppingItem));
+        shoppingRepository.insertShoppingItem(getUserValue(), shoppingItem, () -> insertShoppingItemServer(shoppingItem), this::synchronizeData);
     }
 
     /**

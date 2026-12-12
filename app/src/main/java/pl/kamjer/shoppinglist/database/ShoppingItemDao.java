@@ -10,6 +10,7 @@ import androidx.room.Update;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
 
 import pl.kamjer.shoppinglist.model.shopping_list.AmountType;
 import pl.kamjer.shoppinglist.model.shopping_list.ShoppingItem;
@@ -75,18 +76,25 @@ public interface ShoppingItemDao {
         updateAmountType(amountTypeToDelete);
     }
 
-    @Query("SELECT * FROM SHOPPING_ITEM WHERE user_name=:userName AND item_name=:itemName AND local_item_amount_type_id=:localItemAmountTypeId AND bought=:bought LIMIT 1")
-    ShoppingItem findShoppingItemByKey(String userName, String itemName, long localItemAmountTypeId, boolean bought);
+    @Query("SELECT * FROM SHOPPING_ITEM WHERE user_name=:userName AND deleted=0 AND LOWER(TRIM(item_name))=:normalizedItemName AND local_item_amount_type_id=:localItemAmountTypeId LIMIT 1")
+    ShoppingItem findShoppingItemByKey(String userName, String normalizedItemName, long localItemAmountTypeId);
 
+    /**
+     * Inserts the item, merging it into an existing non-deleted item with the same
+     * normalized name (trim + lower case) and amount type, mirroring the web client's
+     * mergeOrAddShoppingItem deduplication rule. Returns true when merged into an
+     * existing item, false when a new row was inserted.
+     */
     @Transaction
-    default void insertShoppingItemSmart(ShoppingItem shoppingItem, User user) {
-        ShoppingItem existing = findShoppingItemByKey(user.getUserName(), shoppingItem.getItemName(), shoppingItem.getLocalItemAmountTypeId(), shoppingItem.isBought());
+    default boolean insertShoppingItemSmart(ShoppingItem shoppingItem, User user) {
+        ShoppingItem existing = findShoppingItemByKey(user.getUserName(), shoppingItem.getItemName().trim().toLowerCase(Locale.ROOT), shoppingItem.getLocalItemAmountTypeId());
         if (existing != null) {
             existing.setAmount(existing.getAmount() + shoppingItem.getAmount());
             updateShoppingItemFlag(existing);
-        } else {
-            shoppingItem.setLocalShoppingItemId(insertShoppingItem(shoppingItem));
+            return true;
         }
+        shoppingItem.setLocalShoppingItemId(insertShoppingItem(shoppingItem));
+        return false;
     }
 
     @Transaction

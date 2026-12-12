@@ -114,6 +114,51 @@ public class ShoppingItemDaoTest {
     }
 
     @Test
+    public void insertShoppingItemSmartMergesCaseAndWhitespaceVariants() {
+        ShoppingItem existing = newItem("Mleko", 1.0);
+        existing.setLocalShoppingItemId(shoppingItemDao.insertShoppingItem(existing));
+
+        ShoppingItem incoming = newItem("  mleko  ", 2.0);
+        User user = userDao.findUserByUserNameBlock(userName);
+        shoppingItemDao.insertShoppingItemSmart(incoming, user);
+
+        List<ShoppingItem> all = shoppingItemDao.findAllShoppingItemsForUser(userName);
+        assertEquals("name variants should merge like the web client (trim + lower case)", 1, all.size());
+        assertEquals(3.0, all.get(0).getAmount(), 0.0001);
+    }
+
+    @Test
+    public void insertShoppingItemSmartMergesIntoBoughtItemIgnoringBoughtFlag() {
+        ShoppingItem existing = newItem("mleko", 1.0);
+        existing.setBought(true);
+        existing.setLocalShoppingItemId(shoppingItemDao.insertShoppingItem(existing));
+
+        ShoppingItem incoming = newItem("mleko", 2.0);
+        User user = userDao.findUserByUserNameBlock(userName);
+        shoppingItemDao.insertShoppingItemSmart(incoming, user);
+
+        List<ShoppingItem> all = shoppingItemDao.findAllShoppingItemsForUser(userName);
+        assertEquals("bought flag should be ignored when merging (web semantics)", 1, all.size());
+        assertEquals(3.0, all.get(0).getAmount(), 0.0001);
+        assertTrue("merged item should keep its bought status", all.get(0).isBought());
+    }
+
+    @Test
+    public void insertShoppingItemSmartDoesNotMergeIntoSoftDeletedItem() {
+        ShoppingItem existing = newItem("mleko", 1.0);
+        existing.setLocalShoppingItemId(shoppingItemDao.insertShoppingItem(existing));
+        existing.setDeleted(true);
+        shoppingItemDao.updateShoppingItem(existing);
+
+        ShoppingItem incoming = newItem("mleko", 2.0);
+        User user = userDao.findUserByUserNameBlock(userName);
+        shoppingItemDao.insertShoppingItemSmart(incoming, user);
+
+        List<ShoppingItem> all = shoppingItemDao.findAllShoppingItemsForUser(userName);
+        assertEquals("soft-deleted item should not absorb new additions", 2, all.size());
+    }
+
+    @Test
     public void updateShoppingItemsAmountTypeAndDeleteAmountTypeMovesItemsAndMarksTypeDeleted() {
         ShoppingItem first = newItem("mleko", 1.0);
         shoppingItemDao.insertShoppingItem(first);

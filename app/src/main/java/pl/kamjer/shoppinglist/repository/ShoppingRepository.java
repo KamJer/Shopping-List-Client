@@ -243,17 +243,25 @@ public class ShoppingRepository {
     }
 
     /**
-     * Inserts a shopping item into the database.
+     * Inserts a shopping item into the database. When the item is merged into an
+     * existing one (same normalized name and amount type), the insert action is
+     * skipped and the merge callback runs instead — the merged item is already
+     * flagged for synchronization.
      *
      * @param user         The user who owns the item
      * @param shoppingItem The shopping item to insert
-     * @param action       The action to perform after insertion
+     * @param action       The action to perform after a new item was inserted
+     * @param onMerged     The action to perform when the item was merged into an existing one
      */
-    public void insertShoppingItem(User user, ShoppingItem shoppingItem, LoadToServerAction action) {
+    public void insertShoppingItem(User user, ShoppingItem shoppingItem, LoadToServerAction action, Runnable onMerged) {
         executorService.execute(() -> {
             shoppingItem.setUserName(user.getUserName());
-            shoppingItemDao.insertShoppingItemSmart(shoppingItem, user);
-            action.action();
+            boolean merged = shoppingItemDao.insertShoppingItemSmart(shoppingItem, user);
+            if (merged) {
+                onMerged.run();
+            } else {
+                action.action();
+            }
         });
     }
 
