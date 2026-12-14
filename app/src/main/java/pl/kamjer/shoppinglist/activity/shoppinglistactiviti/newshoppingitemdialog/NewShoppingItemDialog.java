@@ -1,6 +1,12 @@
 package pl.kamjer.shoppinglist.activity.shoppinglistactiviti.newshoppingitemdialog;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.Log;
+import android.view.MotionEvent;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.ImageButton;
@@ -18,7 +24,9 @@ import pl.kamjer.shoppinglist.R;
 import pl.kamjer.shoppinglist.activity.GenericActivity;
 import pl.kamjer.shoppinglist.model.shopping_list.AmountType;
 import pl.kamjer.shoppinglist.model.shopping_list.Category;
+import pl.kamjer.shoppinglist.model.shopping_list.ItemSuggestion;
 import pl.kamjer.shoppinglist.model.shopping_list.ShoppingItem;
+import pl.kamjer.shoppinglist.util.exception.NoUserFoundException;
 import pl.kamjer.shoppinglist.util.validation.NewItemDialogDataValidator;
 import pl.kamjer.shoppinglist.viewmodel.NewShoppingItemDialogViewModel;
 
@@ -27,6 +35,11 @@ import pl.kamjer.shoppinglist.viewmodel.NewShoppingItemDialogViewModel;
  * This dialog allows users to input item details including name, amount, amount type, and category.
  */
 public class NewShoppingItemDialog extends GenericActivity {
+
+    /**
+     * Log tag for this activity.
+     */
+    private static final String TAG = "NewShoppingItemDialog";
 
     /**
      * Key for passing category data through intent extras.
@@ -72,6 +85,46 @@ public class NewShoppingItemDialog extends GenericActivity {
      * ViewModel for managing the new shopping item dialog data.
      */
     protected NewShoppingItemDialogViewModel newShoppingItemDialogViewModel;
+
+    /**
+     * Debounce delay between typing and querying the category suggestion.
+     */
+    private static final long SUGGESTION_DEBOUNCE_MS = 300L;
+
+    /**
+     * Handler used to debounce suggestion queries on the main thread.
+     */
+    private final Handler suggestionHandler = new Handler(Looper.getMainLooper());
+
+    /**
+     * Pending (postponed) suggestion query, cancelled whenever the name changes.
+     */
+    private Runnable pendingSuggestion;
+
+    /**
+     * Watcher on the item name field, removed in onDestroy.
+     */
+    private TextWatcher itemNameWatcher;
+
+    /**
+     * True once the user interacted with the category spinner; suggestions must
+     * then never overwrite the manual selection.
+     */
+    private boolean userTouchedCategory;
+
+    /**
+     * True once the user interacted with the amount type spinner; suggestions
+     * must then never overwrite the manual selection.
+     */
+    private boolean userTouchedUnit;
+
+    /**
+     * Whether suggestions from item history should be applied at all.
+     * Subclasses in edit mode override this to false.
+     */
+    protected boolean shouldSuggestFromHistory() {
+        return true;
+    }
 
     /**
      * Processes the created shopping item data.
@@ -127,6 +180,37 @@ public class NewShoppingItemDialog extends GenericActivity {
             categorySpinnerAdapter.notifyDataSetChanged();
             categorySpinner.setSelection(Optional.of(categories.indexOf(category)).filter(integer -> integer != -1).orElse(0));
         });
+
+        itemNameWatcher = new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                // not needed
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                // not needed
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                scheduleItemSuggestion(s.toString());
+            }
+        };
+        shoppingItemEditText.addTextChangedListener(itemNameWatcher);
+
+        categorySpinner.setOnTouchListener((view, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                userTouchedCategory = true;
+            }
+            return false;
+        });
+        amountTypeSpinner.setOnTouchListener((view, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                userTouchedUnit = true;
+            }
+            return false;
+        });
     }
 
     /**
@@ -137,6 +221,91 @@ public class NewShoppingItemDialog extends GenericActivity {
     protected void setupAmountTypeSpinnerAction(List<AmountType> amountTypes) {
         amountTypeSpinnerAdapter.clear();
         amountTypeSpinnerAdapter.addAll(amountTypes);
+    }
+
+    /**
+     * Postpones the category suggestion query by {@link #SUGGESTION_DEBOUNCE_MS},
+     * cancelling any earlier postponed query made for a previous keystroke.
+     *
+     * @param itemName Current value of the item name field
+     */
+    private void scheduleItemSuggestion(String itemName) {
+        suggestionHandler.removeCallbacksAndMessages(null);
+        pendingSuggestion = () -> requestItemSuggestion(itemName);
+        suggestionHandler.postDelayed(pendingSuggestion, SUGGESTION_DEBOUNCE_MS);
+    }
+
+    /**
+     * Asks the view model for a category/amount type suggestion matching the name.
+     * The result is applied on the main thread and only while the name still matches.
+     *
+     * @param itemName Current value of the item name field
+     */
+    private void requestItemSuggestion(String itemName) {
+        pendingSuggestion = null;
+        if (!shouldSuggestFromHistory()) {
+            return;
+        }
+        try {
+            newShoppingItemDialogViewModel.loadItemSuggestion(itemName,
+                    suggestion -> suggestionHandler.post(() -> {
+                        if (itemName.equals(shoppingItemEditText.getText().toString())) {
+                            applyItemSuggestion(suggestion);
+                        }
+                    }));
+        } catch (NoUserFoundException e) {
+            Log.w(TAG, "No user logged in, skipping item suggestion", e);
+        }
+    }
+
+    /**
+     * Applies the suggestion to both spinners unless the user already picked a
+     * category or an amount type manually.
+     *
+     * @param suggestion Suggestion with local category and amount type ids, may be null
+     */
+    private void applyItemSuggestion(ItemSuggestion suggestion) {
+        if (suggestion == null || !shouldSuggestFromHistory() || userTouchedCategory || userTouchedUnit) {
+            return;
+        }
+        int categoryIndex = findCategoryIndex(suggestion.getLocalItemCategoryId());
+        if (categoryIndex >= 0) {
+            categorySpinner.setSelection(categoryIndex);
+        }
+        int unitIndex = findAmountTypeIndex(suggestion.getLocalItemAmountTypeId());
+        if (unitIndex >= 0) {
+            amountTypeSpinner.setSelection(unitIndex);
+        }
+    }
+
+    /**
+     * Finds the spinner position of the category with the given local id.
+     *
+     * @param localCategoryId Local category id to look for
+     * @return Index in the category spinner or -1 when not present
+     */
+    private int findCategoryIndex(long localCategoryId) {
+        for (int i = 0; i < categorySpinnerAdapter.getCount(); i++) {
+            if (categorySpinnerAdapter.getItem(i).getLocalCategoryId() == localCategoryId) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Finds the spinner position of the amount type with the given local id.
+     *
+     * @param localAmountTypeId Local amount type id to look for
+     * @return Index in the amount type spinner or -1 when not present
+     */
+    private int findAmountTypeIndex(long localAmountTypeId) {
+        for (int i = 0; i < amountTypeSpinnerAdapter.getCount(); i++) {
+            if (amountTypeSpinnerAdapter.getItem(i).getLocalAmountTypeId() == localAmountTypeId) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -195,5 +364,19 @@ public class NewShoppingItemDialog extends GenericActivity {
         newShoppingItemDialogViewModel.loadUser();
         newShoppingItemDialogViewModel.loadAllAmountTypes();
         newShoppingItemDialogViewModel.loadAllCategory();
+    }
+
+    /**
+     * Cleans up the suggestion debounce handler and the name field watcher.
+     */
+    @Override
+    protected void onDestroy() {
+        suggestionHandler.removeCallbacksAndMessages(null);
+        pendingSuggestion = null;
+        if (itemNameWatcher != null) {
+            shoppingItemEditText.removeTextChangedListener(itemNameWatcher);
+            itemNameWatcher = null;
+        }
+        super.onDestroy();
     }
 }

@@ -80,6 +80,15 @@ public interface ShoppingItemDao {
     ShoppingItem findShoppingItemByKey(String userName, String normalizedItemName, long localItemAmountTypeId);
 
     /**
+     * Most recently inserted non-deleted item with the same normalized name
+     * (trim + lower case), used to suggest category and amount type in the
+     * add-item dialog. The entity has no per-item saved time, so ties are
+     * broken by local id DESC (most recently inserted first).
+     */
+    @Query("SELECT * FROM SHOPPING_ITEM WHERE user_name=:userName AND deleted=0 AND LOWER(TRIM(item_name))=:normalizedItemName ORDER BY local_shopping_item_id DESC LIMIT 1")
+    ShoppingItem findLatestShoppingItemByName(String userName, String normalizedItemName);
+
+    /**
      * Inserts the item, merging it into an existing non-deleted item with the same
      * normalized name (trim + lower case) and amount type, mirroring the web client's
      * mergeOrAddShoppingItem deduplication rule. Returns true when merged into an

@@ -29,6 +29,15 @@ public class UpdateShoppingItemDialog extends NewShoppingItemDialog{
      */
     protected ShoppingItem shoppingItemToUpdate;
 
+    /**
+     * Edit mode works on an existing item, so suggestions from item history
+     * must never overwrite the values already loaded from that item.
+     */
+    @Override
+    protected boolean shouldSuggestFromHistory() {
+        return false;
+    }
+
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);

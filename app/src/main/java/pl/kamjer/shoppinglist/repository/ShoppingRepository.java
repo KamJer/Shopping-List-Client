@@ -17,10 +17,12 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import lombok.Getter;
@@ -42,6 +44,7 @@ import pl.kamjer.shoppinglist.model.dto.CategoryDto;
 import pl.kamjer.shoppinglist.model.dto.ShoppingItemDto;
 import pl.kamjer.shoppinglist.model.shopping_list.AmountType;
 import pl.kamjer.shoppinglist.model.shopping_list.Category;
+import pl.kamjer.shoppinglist.model.shopping_list.ItemSuggestion;
 import pl.kamjer.shoppinglist.model.shopping_list.ModifyState;
 import pl.kamjer.shoppinglist.model.shopping_list.ShoppingItem;
 import pl.kamjer.shoppinglist.model.shopping_list.ShoppingItemWithAmountTypeAndCategory;
@@ -623,6 +626,32 @@ public class ShoppingRepository {
      */
     public LiveData<List<ShoppingItem>> loadBoughtShoppingItem(User user) {
         return shoppingItemDao.findBoughtShoppingItems(user.getUserName());
+    }
+
+    /**
+     * Loads the category and amount type suggestion for a name typed in the
+     * add-item dialog: the most recent non-deleted item with the same
+     * normalized name (trim + lower case). Runs on the database executor and
+     * reports null when the name is blank or no matching item exists.
+     *
+     * @param user     The user whose items are searched
+     * @param itemName The raw name typed by the user
+     * @param onLoaded Callback receiving the suggestion or null
+     */
+    public void loadItemSuggestion(User user, String itemName, Consumer<ItemSuggestion> onLoaded) {
+        String normalizedName = itemName == null ? "" : itemName.trim().toLowerCase(Locale.ROOT);
+        if (normalizedName.isEmpty()) {
+            onLoaded.accept(null);
+            return;
+        }
+        executorService.execute(() -> {
+            ShoppingItem item = shoppingItemDao.findLatestShoppingItemByName(user.getUserName(), normalizedName);
+            if (item == null) {
+                onLoaded.accept(null);
+            } else {
+                onLoaded.accept(new ItemSuggestion(item.getLocalItemCategoryId(), item.getLocalItemAmountTypeId()));
+            }
+        });
     }
 
 

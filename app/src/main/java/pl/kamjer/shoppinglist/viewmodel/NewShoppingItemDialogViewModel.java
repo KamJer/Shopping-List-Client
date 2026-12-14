@@ -6,9 +6,11 @@ import androidx.lifecycle.Observer;
 import androidx.lifecycle.viewmodel.ViewModelInitializer;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 import pl.kamjer.shoppinglist.model.shopping_list.AmountType;
 import pl.kamjer.shoppinglist.model.shopping_list.Category;
+import pl.kamjer.shoppinglist.model.shopping_list.ItemSuggestion;
 import pl.kamjer.shoppinglist.model.shopping_list.ModifyState;
 import pl.kamjer.shoppinglist.model.shopping_list.ShoppingItem;
 import pl.kamjer.shoppinglist.repository.SharedRepository;
@@ -91,6 +93,17 @@ public class NewShoppingItemDialogViewModel extends CustomViewModel{
      */
     public void setCategoryListLiveDataObserver(LifecycleOwner owner, Observer<List<Category>> observer) {
         categoryListLiveData.observe(owner, observer);
+    }
+
+    /**
+     * Loads a category and amount type suggestion for a name typed in the
+     * add-item dialog, based on an existing item with the same normalized name.
+     *
+     * @param itemName The raw name typed by the user
+     * @param onLoaded Callback receiving the suggestion (local ids) or null
+     */
+    public void loadItemSuggestion(String itemName, Consumer<ItemSuggestion> onLoaded) {
+        shoppingRepository.loadItemSuggestion(getUserValue(), itemName, onLoaded);
     }
 
     /**
