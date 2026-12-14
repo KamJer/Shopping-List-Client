@@ -71,7 +71,7 @@ Two build flavors with different server URLs:
 
 | Variant | WebSocket | HTTP | Server addresses |
 |---------|-----------|------|-----------------|
-| Debug | `ws://` | `http://` | Local network (192.168.0.13) |
+| Debug | `ws://` | `http://` | Local network (192.168.1.19, configurable via `SERVER_HOST`) |
 | Release | `wss://` | `https://` | `*.kamjer.online` |
 
 ## Screenshots
