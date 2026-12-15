@@ -10,9 +10,11 @@ import android.view.MotionEvent;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.ImageButton;
+import android.widget.ListPopupWindow;
 import android.widget.Spinner;
 import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.Nullable;
 import androidx.lifecycle.ViewModelProvider;
 
@@ -102,9 +104,33 @@ public class NewShoppingItemDialog extends GenericActivity {
     private Runnable pendingSuggestion;
 
     /**
+     * Handler used to debounce the name autocomplete queries on the main thread.
+     * Kept separate from {@link #suggestionHandler} so that typing a name never
+     * cancels an in-flight category suggestion query and vice versa.
+     */
+    private final Handler nameSuggestionHandler = new Handler(Looper.getMainLooper());
+
+    /**
+     * Pending (postponed) name autocomplete query, cancelled whenever the
+     * name changes.
+     */
+    private Runnable pendingNameSuggestions;
+
+    /**
      * Watcher on the item name field, removed in onDestroy.
      */
     private TextWatcher itemNameWatcher;
+
+    /**
+     * Popup listing item name suggestions filtered by the typed prefix;
+     * dismissed in onDestroy together with the debounced queries.
+     */
+    protected ListPopupWindow nameSuggestionsPopup;
+
+    /**
+     * Adapter backing the name suggestions popup.
+     */
+    protected ArrayAdapter<String> nameSuggestionsAdapter;
 
     /**
      * True once the user interacted with the category spinner; suggestions must
@@ -195,9 +221,33 @@ public class NewShoppingItemDialog extends GenericActivity {
             @Override
             public void afterTextChanged(Editable s) {
                 scheduleItemSuggestion(s.toString());
+                scheduleNameSuggestions(s.toString());
             }
         };
         shoppingItemEditText.addTextChangedListener(itemNameWatcher);
+
+        nameSuggestionsAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+        nameSuggestionsPopup = new ListPopupWindow(this);
+        nameSuggestionsPopup.setAdapter(nameSuggestionsAdapter);
+        nameSuggestionsPopup.setAnchorView(shoppingItemEditText);
+        nameSuggestionsPopup.setModal(true);
+        nameSuggestionsPopup.setOnItemClickListener((parent, view, position, id) -> {
+            String selectedName = (String) parent.getItemAtPosition(position);
+            shoppingItemEditText.setText(selectedName);
+            shoppingItemEditText.setSelection(selectedName.length());
+            nameSuggestionsPopup.dismiss();
+        });
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (nameSuggestionsPopup != null && nameSuggestionsPopup.isShowing()) {
+                    nameSuggestionsPopup.dismiss();
+                } else {
+                    finish();
+                }
+            }
+        });
 
         categorySpinner.setOnTouchListener((view, event) -> {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
@@ -233,6 +283,62 @@ public class NewShoppingItemDialog extends GenericActivity {
         suggestionHandler.removeCallbacksAndMessages(null);
         pendingSuggestion = () -> requestItemSuggestion(itemName);
         suggestionHandler.postDelayed(pendingSuggestion, SUGGESTION_DEBOUNCE_MS);
+    }
+
+    /**
+     * Postpones the name autocomplete query by {@link #SUGGESTION_DEBOUNCE_MS},
+     * cancelling any earlier postponed query made for a previous keystroke.
+     *
+     * @param itemName Current value of the item name field
+     */
+    private void scheduleNameSuggestions(String itemName) {
+        nameSuggestionHandler.removeCallbacksAndMessages(null);
+        pendingNameSuggestions = () -> requestNameSuggestions(itemName);
+        nameSuggestionHandler.postDelayed(pendingNameSuggestions, SUGGESTION_DEBOUNCE_MS);
+    }
+
+    /**
+     * Asks the view model for name suggestions matching the typed prefix.
+     * The result is applied on the main thread and only while the name field
+     * still holds the same text.
+     *
+     * @param prefix Raw prefix typed by the user
+     */
+    private void requestNameSuggestions(String prefix) {
+        pendingNameSuggestions = null;
+        if (!shouldSuggestFromHistory()) {
+            return;
+        }
+        try {
+            newShoppingItemDialogViewModel.loadNameSuggestions(prefix,
+                    suggestions -> nameSuggestionHandler.post(() -> {
+                        if (prefix.equals(shoppingItemEditText.getText().toString())) {
+                            showNameSuggestions(suggestions);
+                        }
+                    }));
+        } catch (NoUserFoundException e) {
+            Log.w(TAG, "No user logged in, skipping name suggestions", e);
+        }
+    }
+
+    /**
+     * Shows the name suggestions popup when there is at least one match and
+     * hides it otherwise. Selecting an entry fills the name field and closes
+     * the popup.
+     *
+     * @param suggestions Matching item names, may be empty
+     */
+    private void showNameSuggestions(List<String> suggestions) {
+        nameSuggestionsAdapter.clear();
+        nameSuggestionsAdapter.addAll(suggestions);
+        nameSuggestionsAdapter.notifyDataSetChanged();
+        if (suggestions.isEmpty()) {
+            if (nameSuggestionsPopup.isShowing()) {
+                nameSuggestionsPopup.dismiss();
+            }
+        } else {
+            nameSuggestionsPopup.show();
+        }
     }
 
     /**
@@ -367,12 +473,18 @@ public class NewShoppingItemDialog extends GenericActivity {
     }
 
     /**
-     * Cleans up the suggestion debounce handler and the name field watcher.
+     * Cleans up the suggestion debounce handlers, the name suggestions popup
+     * and the name field watcher.
      */
     @Override
     protected void onDestroy() {
         suggestionHandler.removeCallbacksAndMessages(null);
         pendingSuggestion = null;
+        nameSuggestionHandler.removeCallbacksAndMessages(null);
+        pendingNameSuggestions = null;
+        if (nameSuggestionsPopup != null && nameSuggestionsPopup.isShowing()) {
+            nameSuggestionsPopup.dismiss();
+        }
         if (itemNameWatcher != null) {
             shoppingItemEditText.removeTextChangedListener(itemNameWatcher);
             itemNameWatcher = null;

@@ -15,11 +15,13 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -651,6 +653,45 @@ public class ShoppingRepository {
             } else {
                 onLoaded.accept(new ItemSuggestion(item.getLocalItemCategoryId(), item.getLocalItemAmountTypeId()));
             }
+        });
+    }
+
+    /**
+     * Loads name suggestions for autocomplete: distinct names of non-deleted
+     * items whose normalized name (trim + lower case) starts with the typed
+     * prefix, most recently inserted first, limited to 8 entries. Runs on the
+     * database executor and reports an empty list when the prefix is blank.
+     *
+     * @param user     The user whose items are searched
+     * @param prefix   The raw prefix typed by the user
+     * @param onLoaded Callback receiving the list of matching names
+     */
+    public void loadNameSuggestions(User user, String prefix, Consumer<List<String>> onLoaded) {
+        String normalized = prefix == null ? "" : prefix.trim().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            onLoaded.accept(new ArrayList<>());
+            return;
+        }
+        String escaped = normalized
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+        executorService.execute(() -> {
+            List<ShoppingItem> items = shoppingItemDao.findShoppingItemsByNamePrefix(user.getUserName(), escaped);
+            Set<String> seen = new LinkedHashSet<>();
+            List<String> names = new ArrayList<>();
+            for (ShoppingItem item : items) {
+                String name = item.getItemName() == null ? "" : item.getItemName().trim();
+                String key = name.toLowerCase(Locale.ROOT);
+                if (name.isEmpty() || key.equals(normalized) || !seen.add(key)) {
+                    continue;
+                }
+                names.add(name);
+                if (names.size() >= 8) {
+                    break;
+                }
+            }
+            onLoaded.accept(names);
         });
     }
 

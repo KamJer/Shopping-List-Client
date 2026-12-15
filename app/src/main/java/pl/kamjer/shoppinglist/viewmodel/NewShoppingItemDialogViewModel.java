@@ -107,6 +107,17 @@ public class NewShoppingItemDialogViewModel extends CustomViewModel{
     }
 
     /**
+     * Loads autocomplete name suggestions for a prefix typed in the add-item
+     * dialog, based on existing items whose normalized name starts with it.
+     *
+     * @param prefix   The raw prefix typed by the user
+     * @param onLoaded Callback receiving the list of matching names
+     */
+    public void loadNameSuggestions(String prefix, Consumer<List<String>> onLoaded) {
+        shoppingRepository.loadNameSuggestions(getUserValue(), prefix, onLoaded);
+    }
+
+    /**
      * Inserts a new shopping item into the local database and synchronizes it with the server.
      * When the item is merged into an existing one (same normalized name and amount type),
      * the insert operation is skipped and a full synchronization runs instead, so the merged

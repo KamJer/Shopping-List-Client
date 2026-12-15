@@ -89,6 +89,16 @@ public interface ShoppingItemDao {
     ShoppingItem findLatestShoppingItemByName(String userName, String normalizedItemName);
 
     /**
+     * Non-deleted items whose normalized name (trim + lower case) starts with
+     * the given prefix, most recently inserted first. Used by the add-item
+     * dialog name autocomplete. The prefix must already be trimmed, lower
+     * cased and escaped for LIKE (backslash, percent, underscore) by the
+     * caller.
+     */
+    @Query("SELECT * FROM SHOPPING_ITEM WHERE user_name=:userName AND deleted=0 AND LOWER(TRIM(item_name)) LIKE :namePrefix || '%' ESCAPE '\\' ORDER BY local_shopping_item_id DESC LIMIT 20")
+    List<ShoppingItem> findShoppingItemsByNamePrefix(String userName, String namePrefix);
+
+    /**
      * Inserts the item, merging it into an existing non-deleted item with the same
      * normalized name (trim + lower case) and amount type, mirroring the web client's
      * mergeOrAddShoppingItem deduplication rule. Returns true when merged into an
